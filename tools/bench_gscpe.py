@@ -44,6 +44,7 @@ def summary(rows, warm, depth_m=None):
 
 
 def run(ctx):
+    paper = ctx.get("rows", "all") == "paper"
     dev, loc, fps = ctx["dev"], ctx["loc"], float(ctx["fps"])
     given = ctx["ref_poses"]
     tests = sorted([x for x in ctx["tests"] if x in given], key=E.fnum)
@@ -172,10 +173,11 @@ def run(ctx):
             t_ret = time.time() - a
             num = map_nums[idx[0]]
             c = coarse(fq, loc.poses[idx[0]], num, which, lz)
-            r = warp(j, c["pose"], num, which)
+            r = None if paper else warp(j, c["pose"], num, which)
             out.append(dict(idx=int(idx[0]), num=num, retrieval=t_ret, start=np.asarray(loc.poses[idx[0]], dtype=np.float64), coarse=c, refine=r))
-            print("[gscpe] %s, frame %06d: map frame %06d, coarse %d inliers of %d matches in %d passes (%.2f s), refinement %d steps, %d new anchors (%.2f s)" % (
-                label, E.fnum(tests[j]), num, c["inliers"], c["matches"], c["iters"], t_ret + c["seconds"], r["steps"], r["rerenders"], r["seconds"]), flush=True)
+            print("[gscpe] %s, frame %06d: map frame %06d, coarse %d inliers of %d matches in %d passes (%.2f s)%s" % (
+                label, E.fnum(tests[j]), num, c["inliers"], c["matches"], c["iters"], t_ret + c["seconds"],
+                "" if r is None else ", refinement %d steps, %d new anchors (%.2f s)" % (r["steps"], r["rerenders"], r["seconds"])), flush=True)
         return out, (w0, time.time())
 
     def add(label, family, rows, window=None):
@@ -193,15 +195,17 @@ def run(ctx):
     def stage_means(runs):
         use = runs[min(warm, max(len(runs) - 1, 0)):]
         m = lambda f: float(np.mean([f(x) for x in use]))
-        out = dict(retrieval=m(lambda x: x["retrieval"]), coarse=m(lambda x: x["coarse"]["seconds"]), refine=m(lambda x: x["refine"]["seconds"]),
+        rf = all(x["refine"] is not None for x in use)
+        mr = lambda f: m(f) if rf else 0.0
+        out = dict(retrieval=m(lambda x: x["retrieval"]), coarse=m(lambda x: x["coarse"]["seconds"]), refine=mr(lambda x: x["refine"]["seconds"]),
                    iters=m(lambda x: x["coarse"]["iters"]), converged=m(lambda x: 100.0 * float(x["coarse"]["converged"])),
-                   steps=m(lambda x: x["refine"]["steps"]), rerenders=m(lambda x: x["refine"]["rerenders"]),
-                   mask_share=m(lambda x: 100.0 * float(x["refine"]["mask_share"] or 0.0)),
+                   steps=mr(lambda x: x["refine"]["steps"]), rerenders=mr(lambda x: x["refine"]["rerenders"]),
+                   mask_share=mr(lambda x: 100.0 * float(x["refine"]["mask_share"] or 0.0)),
                    inliers=m(lambda x: x["coarse"]["inliers"]), matches=m(lambda x: x["coarse"]["matches"]))
         for k in ("render", "encoder", "decoder", "matching", "pnp"):
             out["coarse_" + k] = m(lambda x, k=k: x["coarse"]["stages"][k] / max(x["coarse"]["iters"], 1))
         for k in ("render", "mask", "steps"):
-            out["refine_" + k] = m(lambda x, k=k: x["refine"]["stages"][k])
+            out["refine_" + k] = mr(lambda x, k=k: x["refine"]["stages"][k])
         return out
 
     def rows_of(runs, key):
@@ -217,7 +221,8 @@ def run(ctx):
         fq = loc.encode(imgs[j0])
         i0, _ = loc.retrieve(fq, 1)
         c0 = coarse(fq, loc.poses[i0[0]], map_nums[i0[0]], "underwater")
-        warp(j0, c0["pose"], map_nums[i0[0]], "underwater")
+        if not paper:
+            warp(j0, c0["pose"], map_nums[i0[0]], "underwater")
         print("[gscpe] first query: %d inliers of %d matches after %d passes" % (c0["inliers"], c0["matches"], c0["iters"]), flush=True)
 
     try:
@@ -239,9 +244,12 @@ def run(ctx):
         res["notes"].append("OpenCV is missing here, PnP ran as a robust least squares fit from the start pose in place of RANSAC")
     add("pose of the retrieved map frame", "start", rows_of(runs, "start"))
     add("coarse: render, match, PnP", "coarse", rows_of(runs, "coarse"), win)
-    add("refine: + masked warping", "refine", rows_of(runs, "refine"), win)
+    if not paper:
+        add("refine: + masked warping", "refine", rows_of(runs, "refine"), win)
 
     try:
+        if paper:
+            raise StopIteration
         rows, w0 = [], time.time()
         for j in range(len(tests)):
             r = loc.localize(imgs[j], topk=1)
@@ -250,10 +258,12 @@ def run(ctx):
         for j, r in enumerate(rows):
             r["ev"] = evaluate(j, r["pose"], r["num"])
         add("no render: match the map frame, PnP", "ours", rows, win_ff)
+    except StopIteration:
+        pass
     except Exception as e:
         res["notes"].append("matching against the retrieved map frame failed: %s: %s" % (type(e).__name__, e))
 
-    if ctx.get("ablation", True) and runs:
+    if ctx.get("ablation", True) and runs and not paper:
         for label, over in (("refine without the pyramid", dict(levels=0, steps=steps * (levels + 1))), ("refine without the mask", dict(use_mask=False)),
                             ("refine with a brightness fit", dict(gain=True))):
             try:
@@ -273,7 +283,7 @@ def run(ctx):
         except Exception as e:
             res["notes"].append("the run without the water model failed: %s: %s" % (type(e).__name__, e))
 
-    if ctx.get("loc_public") is not None:
+    if ctx.get("loc_public") is not None and not paper:
         try:
             lp = ctx["loc_public"]
             rows, w0 = [], time.time()
@@ -307,6 +317,8 @@ def run(ctx):
         ak = dict(photo=fk["photo"], levels=fk["levels"], iters=fk["iters"], support=int(ctx.get("fast_support", 64)))
         anchors, low = None, None
         try:
+            if paper:
+                raise StopIteration
             anchors = LF.TokenAnchors(loc, cell=float(ctx.get("fast_cell", 0.25)))
             info["anchors"] = dict(n=anchors.m, tokens=anchors.n_tokens, cell=anchors.cell, voxel=anchors.voxel, dim=anchors.dim, mb=anchors.megabytes(),
                                    seconds=anchors.seconds, support=ak["support"])
@@ -314,13 +326,21 @@ def run(ctx):
             if ctx.get("ablation", True) and 0 < d < anchors.dim:
                 low = LF.TokenAnchors(loc, cell=anchors.cell, dim=d)
                 info["anchors"].update(low_dim=low.dim, low_mb=low.megabytes(), low_kept=low.kept)
+        except StopIteration:
+            pass
         except Exception as e:
             res["notes"].append("the anchors of the map could not be built: %s: %s" % (type(e).__name__, e))
 
         def coarse_only(r):
             return dict(r, pose=r["coarse"], seconds=r["seconds"] - r["stages"]["render"] - r["stages"]["align"])
 
+        keep_paper = {"fast + check, TensorRT encoder"} if getattr(loc, "trt", None) is not None else {"fast + check (decoder when it fails)"}
+        if paper:
+            info["rows"] = "paper: " + ", ".join(sorted(keep_paper))
+
         def timed(label, family, fn, keep=None):
+            if paper and label not in keep_paper:
+                return
             try:
                 fn(imgs[0])
                 rows, w0 = [], time.time()

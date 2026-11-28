@@ -267,6 +267,8 @@ def parser():
     ap.add_argument("--gscpe_lr", type=float, default=3e-4)
     ap.add_argument("--gscpe_views", type=int, default=4, help="--gscpe: nearby views that vote the visibility mask")
     ap.add_argument("--gscpe_no_ablation", action="store_true", help="--gscpe: leave out the rows without the pyramid, the mask and the water model")
+    ap.add_argument("--gscpe_rows", choices=("all", "paper"), default="all",
+                    help="--gscpe: paper runs only the rows of the paper table (render, match, PnP and fast + check with the TensorRT encoder, or without it where TensorRT is missing)")
     ap.add_argument("--gscpe_no_fast", action="store_true", help="--gscpe: leave out the rows of the fast path (tools/loc_fast.py)")
     ap.add_argument("--fast_topk", type=int, default=2, help="--gscpe fast path: map frames whose tokens are matched to the tokens of the query")
     ap.add_argument("--fast_photo", choices=("lcn", "affine"), default="lcn",
@@ -1249,7 +1251,7 @@ def main():
                 medium=lambda num, pose: medium_for(modes[0], num, pose), render=render, score=score, loc=loc, loc_public=loc_pub,
                 out_dir=args.out_dir, ref_poses=ref_poses, ref_fit=ref_fit, ref_source=ref_src[2], coarse_iters=args.gscpe_passes,
                 levels=args.gscpe_levels, steps=args.gscpe_steps, lr=args.gscpe_lr, views=args.gscpe_views,
-                ablation=not args.gscpe_no_ablation, depth_m=args.gscpe_depth_m, fast=not args.gscpe_no_fast, fast_topk=args.fast_topk,
+                ablation=not args.gscpe_no_ablation, rows=args.gscpe_rows, depth_m=args.gscpe_depth_m, fast=not args.gscpe_no_fast, fast_topk=args.fast_topk,
                 fast_photo=args.fast_photo, fast_check=dict(min_corr=args.fast_min_corr), fast_cell=args.fast_cell, fast_dim=args.fast_dim, water=water_parts if water_ok else None)
             gres = bench_gscpe.run(gctx)
             ginfo = dict(
