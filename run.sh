@@ -9,12 +9,15 @@ case "$M" in
   v18e10) W0=ckpt/joint_s3r_v18e10/weights; H0=ckpt/head_s3r_v18e10/final_splatt3r.pth; E0=0009 ;;
   v20) W0=ckpt/joint_s3r_v20/weights; H0=ckpt/head_s3r_v20/final_splatt3r.pth; E0=0019 ;;
   splatt3r) W0=""; H0=""; E0="" ;;
+  splatt3r_ft) W0=ckpt/joint_splatt3r_ft/weights; H0=ckpt/head_splatt3r_ft/final_splatt3r.pth; E0=0019 ;;
   v13c) W0=ckpt/joint_s3r_v12/weights; H0=ckpt/head_s3r_v13c/final_splatt3r.pth; E0=0019 ;;
   *) W0=""; H0=""; E0=0019 ;;
 esac
 W="${WEIGHTS:-$W0}"
 if [ "$M" = splatt3r ]; then
   LORA=""; PHYS=""
+elif [ "$M" = splatt3r_ft ]; then
+  LORA="${LORA:-$W/${E0}_lora.pth}"; PHYS=""
 else
   LORA="${LORA:-$W/${E0}_lora.pth}"
   PHYS="${PHYS:-$W/${E0}_physics.pth}"
@@ -27,7 +30,7 @@ SCENE="${SCENE%/}"
 LOC=(--anchor_px 6 --min_conf_thr 0.5 --fps 5 --medium_raster s2 --binf_veil)
 [ "$M" = v20 ] && LOC+=(--light_eval veil)
 case "$M" in
-  v17|v18e10|v20|v13c|splatt3r) ;;
+  v17|v18e10|v20|v13c|splatt3r|splatt3r_ft) ;;
   *) echo "usage: [TAG=name LORA=path PHYS=path HEAD=path EVERY=n HOLD=n REF=poses SCENE=folder FIXED_SPLIT=1] run.sh [v17|v13c] [out_dir] [benchmark options, --proto for the localization protocol, --gscpe for the GS-CPE protocol]"; echo "EVERY=1 maps all frames as the reference, EVERY=4 maps every 4th of all frames and localizes the others"; echo "HOLD=12 BLOCK=3 holds out three consecutive frames in the middle of every 12 as queries (HOLD=4 every 4th frame). HOLD_MAP=register (default): Stage 1 maps the other frames alone and every query is registered into that fixed map for its reference pose; moved: the reference comes from another reconstruction of all frames (REF, or the mapping of all frames) through a similarity; same: one reconstruction of all frames, the queries left out of the Gaussian map only"; echo "SCENE=data/sealoc_s1 (default data/video1) takes the images and splits of another scene folder, its name is added to the output folders. FIXED_SPLIT=1 maps the train_files.txt of the scene and localizes the test_files of its split.json, the reference REF of all frames is moved into the map through a similarity on the map frames (HOLD_MAP=moved)"; exit 1 ;;
 esac
 if [ "$(cd "$SCENE" 2>/dev/null && pwd -P)" != "$(cd "$D/data/video1" 2>/dev/null && pwd -P)" ]; then
@@ -152,6 +155,12 @@ if [ "$M" = splatt3r ]; then
   HEADARGS=(--lora "" --physics "" --splatt3r_ckpt "$SH" --no_water)
   LOC=(--min_conf_thr 0.5 --fps 5)
   echo "model: public Splatt3R (public MASt3R backbone, public Splatt3R Gaussian head, no water model), drawn by the same rasteriser as our map"
+elif [ "$M" = splatt3r_ft ]; then
+  for f in "$LORA" "$H" "$(dirname "$(dirname "$LORA")")/train_encoder_args.json"; do [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
+  MAPARGS=(--finetuned_model "$LORA")
+  HEADARGS=(--lora "$LORA" --physics "" --head "$H" --no_water)
+  LOC=(--min_conf_thr 0.5 --fps 5)
+  echo "model: Splatt3R fine tuned on our data (MASt3R backbone with its LoRA trained by the depth loss, Splatt3R Gaussian head trained on the underwater frames, no water model), drawn by the same rasteriser as our map"
 else
   for f in "$LORA" "$PHYS" "$H" "$(dirname "$(dirname "$LORA")")/train_encoder_args.json"; do [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
   MAPARGS=(--finetuned_model "$LORA")
@@ -166,6 +175,6 @@ if [ ! -f "$MP/mapping_seconds" ]; then
 fi
 if [ "$EVERY" = 1 ]; then echo "mapping of all frames done in $(cat "$MP/mapping_seconds") s, the reference of the EVERY=N runs: $MP"; exit 0; fi
 MED=(--medium field)
-[ "$M" = splatt3r ] && MED=()
+if [ "$M" = splatt3r ] || [ "$M" = splatt3r_ft ]; then MED=(); fi
 python tools/stage1_splatt3r.py --scene_dir "$MP" --data_dir "$SCENE" "${HEADARGS[@]}" "${LOC[@]}" ${MED[@]+"${MED[@]}"} --out_dir "$O/loc" --bench \
   --bench_mapping_seconds "$(cat "$MP/mapping_seconds")" ${EXTRA[@]+"${EXTRA[@]}"} "${@:3}"

@@ -7,7 +7,7 @@ RMODE="${REF_MODE:-loftr}"
 case "$RMODE" in loftr|common) ;; *) echo "REF_MODE must be loftr or common"; exit 1 ;; esac
 mkdir -p "$OUT"
 for V in ${VIDEOS:-video1 video2 video3 video4}; do
-  for M in ${OURS:-v20} splatt3r; do
+  for M in ${RUN_MODELS:-${OURS:-v20} splatt3r_ft splatt3r}; do
     echo "[cmp] $M $V start $(date +%T)"
     if [ "$RMODE" = common ]; then
       R="data/$V/ref.json"
@@ -24,3 +24,6 @@ for V in ${VIDEOS:-video1 video2 video3 video4}; do
   done
 done
 if [ "$RMODE" = common ]; then python tools/compare_models.py "$OUT" moved; else python tools/compare_models.py "$OUT"; fi
+if [ "$RMODE" = common ]; then
+  if [ "${HLOC:-1}" = 1 ] && python -c "import hloc, pycolmap, lightglue, h5py" 2>/dev/null; then bash run_hloc.sh "$OUT"; else MODELS="${OURS:-v20} splatt3r_ft splatt3r hloc" python tools/paper_table.py "$OUT" moved; fi
+fi
