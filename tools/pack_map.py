@@ -1,0 +1,42 @@
+"""Pack a map folder of run.sh for another device: scene.pkl, the canonical views it reads (cache/canon_views, relative to the
+repository root, as run.sh writes them), the images and the split and timing files; the pair cache and the depth exports are left
+out. The archive keeps the path of the folder below the repository root, so tar -xf in the root of another checkout puts it where
+run.sh looks for it and the mapping is skipped there.
+
+    python tools/pack_map.py out_pamir_v2/map_v20_pamir_a_fixed maps/out_pamir_v2__map_v20_pamir_a_fixed.tar
+"""
+import os
+import pickle
+import sys
+import tarfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import mast3r.utils.path_to_dust3r  # noqa: E402,F401
+
+src, dst = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+os.chdir(ROOT)
+src = os.path.relpath(src, ROOT)
+with open(os.path.join(src, "scene.pkl"), "rb") as f:
+    scene = pickle.load(f)
+canon = list(scene.canonical_paths or [])
+bad = [p for p in canon if os.path.isabs(p) or not os.path.isfile(p)]
+if bad:
+    raise SystemExit(f"{len(bad)} canonical views are absolute or missing, first {bad[0]}")
+outside = [p for p in canon if not os.path.normpath(p).startswith(os.path.normpath(src) + os.sep)]
+if outside:
+    raise SystemExit(f"{len(outside)} canonical views lie outside {src}, first {outside[0]}")
+keep = [os.path.join(src, "scene.pkl")] + canon
+for name in ("frames.txt", "split.json", "all.txt", "mapping_seconds", "mapping_host"):
+    p = os.path.join(src, name)
+    if os.path.isfile(p):
+        keep.append(p)
+imd = os.path.join(src, "images")
+if os.path.isdir(imd):
+    keep += [os.path.join(imd, x) for x in sorted(os.listdir(imd))]
+os.makedirs(os.path.dirname(dst), exist_ok=True)
+with tarfile.open(dst, "w") as tf:
+    for p in keep:
+        tf.add(p, arcname=p, recursive=False)
+size = sum(os.path.getsize(p) for p in keep)
+print(f"[pack] {src}: {len(keep)} files, {len(canon)} canonical views, {size / 1e6:.0f} MB -> {dst}")

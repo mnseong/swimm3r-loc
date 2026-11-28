@@ -40,7 +40,7 @@ fi
 export PYTHONPATH="$D/ubs/submodules:${PYTHONPATH:-}"
 mkdir -p "$D/.cache/torch" "$D/.cache/tmp" "$D/.cache/mpl"
 export TORCH_HOME="$D/.cache/torch" TMPDIR="$D/.cache/tmp" MPLCONFIGDIR="$D/.cache/mpl"
-if ! python -c "import sys; sys.path.insert(0, '$D/tools/csrc'); import torch, water_gn_ext as w; assert w.has_cuda() or not torch.cuda.is_available()" 2>/dev/null; then
+if [ "${MAP_ONLY:-0}" != 1 ] && ! python -c "import sys; sys.path.insert(0, '$D/tools/csrc'); import torch, water_gn_ext as w; assert w.has_cuda() or not torch.cuda.is_available()" 2>/dev/null; then
   command -v nvcc >/dev/null || export PATH="/usr/local/cuda/bin:$PATH"
   echo "building the C++ steps of the water aligned localization (tools/csrc), once"
   (cd "$D/tools/csrc" && rm -rf build && python setup.py build_ext --inplace > "$D/.cache/water_gn_build.log" 2>&1) \
@@ -172,7 +172,9 @@ if [ ! -f "$MP/mapping_seconds" ]; then
   python swimm3r_colmap.py --imagedir "$SCENE/images" --outdir "$MP" "${MAPARGS[@]}" --physics_model "" \
     --train_test_split none --subset_list "$MP/frames.txt" --winsize "$WIN"
   echo $(( $(date +%s) - T0 )) > "$MP/mapping_seconds"
+  echo "$(hostname)" > "$MP/mapping_host"
 fi
+if [ "${MAP_ONLY:-0}" = 1 ]; then echo "mapping only: $MP ($(cat "$MP/mapping_seconds") s on $(cat "$MP/mapping_host" 2>/dev/null || echo this device))"; exit 0; fi
 if [ "$EVERY" = 1 ]; then echo "mapping of all frames done in $(cat "$MP/mapping_seconds") s, the reference of the EVERY=N runs: $MP"; exit 0; fi
 MED=(--medium field)
 if [ "$M" = splatt3r ] || [ "$M" = splatt3r_ft ]; then MED=(); fi
