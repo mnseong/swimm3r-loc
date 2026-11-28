@@ -10,7 +10,8 @@ if ! python -c "import hloc, pycolmap, lightglue, h5py" 2>/dev/null; then
   echo "  pip install --no-deps git+https://github.com/cvg/LightGlue git+https://github.com/cvg/Hierarchical-Localization"
   exit 1
 fi
-export TORCH_HOME="$D/.cache/torch"
+mkdir -p "$D/.cache/torch" "$D/.cache/tmp" "$D/.cache/nv"
+export TORCH_HOME="$D/.cache/torch" TMPDIR="$D/.cache/tmp" CUDA_CACHE_PATH="$D/.cache/nv"
 for V in ${VIDEOS:-video1 video2 video3 video4}; do
   echo "[hloc] $V start $(date +%T)"
   python tools/hloc_baseline.py --scene "data/$V" --out "$OUT" "${@:2}" > "$OUT/log_hloc_${V}_moved.txt" 2>&1

@@ -38,8 +38,8 @@ if [ "$(cd "$SCENE" 2>/dev/null && pwd -P)" != "$(cd "$D/data/video1" 2>/dev/nul
   TAG="_$(basename "$SCENE")$TAG"
 fi
 export PYTHONPATH="$D/ubs/submodules:${PYTHONPATH:-}"
-mkdir -p "$D/.cache/torch" "$D/.cache/tmp" "$D/.cache/mpl"
-export TORCH_HOME="$D/.cache/torch" TMPDIR="$D/.cache/tmp" MPLCONFIGDIR="$D/.cache/mpl"
+mkdir -p "$D/.cache/torch" "$D/.cache/tmp" "$D/.cache/mpl" "$D/.cache/nv" "$D/.cache/triton"
+export TORCH_HOME="$D/.cache/torch" TMPDIR="$D/.cache/tmp" MPLCONFIGDIR="$D/.cache/mpl" CUDA_CACHE_PATH="$D/.cache/nv" TRITON_CACHE_DIR="$D/.cache/triton"
 if [ "${MAP_ONLY:-0}" != 1 ] && ! python -c "import sys; sys.path.insert(0, '$D/tools/csrc'); import torch, water_gn_ext as w; assert w.has_cuda() or not torch.cuda.is_available()" 2>/dev/null; then
   command -v nvcc >/dev/null || export PATH="/usr/local/cuda/bin:$PATH"
   echo "building the C++ steps of the water aligned localization (tools/csrc), once"
