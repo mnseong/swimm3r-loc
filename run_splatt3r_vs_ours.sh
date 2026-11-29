@@ -23,7 +23,7 @@ for V in ${VIDEOS:-video1 video2 video3 video4}; do
     [ $rc -eq 0 ] || echo "[cmp] see $LG: $(grep -a -E 'Error|Traceback' "$LG" | tail -n 1 | cut -c1-200)"
   done
 done
-if [ "$RMODE" = common ]; then python tools/compare_models.py "$OUT" moved; else python tools/compare_models.py "$OUT"; fi
+if [ "$RMODE" = common ]; then python tools/compare_models.py "$OUT" moved > /dev/null && echo "[cmp] two model comparison: $OUT/splatt3r_vs_ours_moved.txt"; else python tools/compare_models.py "$OUT"; fi
 if [ "$RMODE" = common ]; then
-  if [ "${HLOC:-1}" = 1 ] && bash run_hloc.sh "$OUT"; then :; else MODELS="${OURS:-v20} splatt3r_ft splatt3r hloc" python tools/paper_table.py "$OUT" moved; fi
+  if [ "${HLOC:-1}" = 1 ] && bash run_hloc.sh "$OUT"; then :; else MODELS="${MODELS:-${OURS:-v20} v20post splatt3r wat3r hloc}" python tools/paper_table.py "$OUT" moved; fi
 fi

@@ -15,4 +15,6 @@ for M in ${RUN_MODELS:-${OURS:-v20} splatt3r_ft splatt3r}; do
   echo "[pamir] $M exit $rc $(date +%T) | $(grep -a -E 'one denominator|reference check on held out|query by query|\[gscpe\] queries' "$OUT/log_${M}_${N}.txt" | cut -c1-200 | tr '\n' ' ')"
   [ $rc -eq 0 ] || echo "[pamir] see $OUT/log_${M}_${N}.txt: $(grep -a -E 'Error|Traceback' "$OUT/log_${M}_${N}.txt" | tail -n 1 | cut -c1-200)"
 done
-python tools/split_scores.py $(for M in ${OURS:-v20} splatt3r_ft splatt3r; do [ -f "$OUT/${M}_${N}_fixed_moved/loc/scores.json" ] && echo "$OUT/${M}_${N}_fixed_moved/loc/scores.json"; done) | tee "$OUT/pamir_split_scores.txt"
+python tools/split_scores.py $(for M in ${OURS:-v20} splatt3r_ft splatt3r; do [ -f "$OUT/${M}_${N}_fixed_moved/loc/scores.json" ] && echo "$OUT/${M}_${N}_fixed_moved/loc/scores.json"; done) > "$OUT/pamir_split_scores.txt"
+echo "[pamir] scores by session: $OUT/pamir_split_scores.txt"
+MODELS="${MODELS:-${OURS:-v20} v20post splatt3r wat3r}" python tools/final_table.py --pamir "$OUT"

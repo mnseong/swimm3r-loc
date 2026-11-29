@@ -29,7 +29,7 @@ OUT, REF = sys.argv[1], sys.argv[2]
 NEW = sys.argv[3] if len(sys.argv) > 3 else OUT.rstrip("/") + "_" + REF
 K = int(os.environ.get("REF_LOCAL", "10"))
 VIDEOS = os.environ.get("VIDEOS", "video1 video2 video3 video4").split()
-MODELS = os.environ.get("MODELS", "v20 splatt3r_ft splatt3r hloc").split()
+MODELS = os.environ.get("MODELS", "v20 v20post splatt3r wat3r hloc").split()
 
 
 def map_poses(model, tag):

@@ -34,4 +34,4 @@ for V in ${VIDEOS:-video1 video2 video3 video4}; do
   echo "[hloc] $V exit $rc $(date +%T) | $(grep -a -E '^\[hloc\] (map|export|localized|video)' "$OUT/log_hloc_${V}_moved.txt" | tail -n 3 | tr -s ' ' | tr '\n' ';' | cut -c1-500)"
   [ $rc -eq 0 ] || echo "[hloc] see $OUT/log_hloc_${V}_moved.txt: $(grep -a -E 'Error|Traceback' "$OUT/log_hloc_${V}_moved.txt" | tail -n 1 | cut -c1-200)"
 done
-[ "$STAGE" = map ] || MODELS="${MODELS:-${OURS:-v20} splatt3r_ft splatt3r hloc}" python tools/paper_table.py "$OUT" moved
+[ "$STAGE" = map ] || MODELS="${MODELS:-${OURS:-v20} v20post splatt3r wat3r hloc}" python tools/paper_table.py "$OUT" moved

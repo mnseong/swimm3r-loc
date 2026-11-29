@@ -99,6 +99,14 @@ def stage1_restored(scene_dir, names, h, w, dev):
     return out
 
 
+def frame_image(args, name):
+    p =os.path.join(args.scene_dir, "images", name)
+    if os.path.isfile(p) or not args.data_dir:
+        return p
+    q = os.path.join(args.data_dir, "images", name)
+    return q if os.path.isfile(q) else p
+
+
 def map_stats(g, c2w, fnums, fps, focal):
     """Water left in the in air colour (its blue green share by the distance to the camera that saw a slot) and the
     shares of far and of faint wide slots."""
@@ -1012,7 +1020,7 @@ def main():
         for mode in modes:
             rows = []
             for j, name in enumerate(tests):
-                gt = E.load_image(os.path.join(args.scene_dir, "images", name), max(h, w)).to(dev)
+                gt = E.load_image(frame_image(args, name), max(h, w)).to(dev)
                 num = E.fnum(name)
                 p0 = torch.tensor(start[j], dtype=torch.float32, device=dev)
                 m0 = medium_for(mode, num, p0)
@@ -1138,7 +1146,7 @@ def main():
                 print(f"[trt] the TensorRT encoder is not used: {type(e).__name__}: {str(e)[:300]}", flush=True)
         ref_poses, ref_fit, ref_text, ref_src = None, None, None, None
         ref_cache = {} if args.gap_bench else None
-        load_query = lambda name: E.load_image(os.path.join(args.scene_dir, "images", name), max(h, w)).to(dev)
+        load_query = lambda name: E.load_image(frame_image(args, name), max(h, w)).to(dev)
         if args.ref_register > 0 and held_ref is None:
             import loc_ref
             rm = loc_ref.loftr_matcher(dev, conf_min=args.ref_loftr_conf) if args.ref_matcher == "loftr" else None
@@ -1304,7 +1312,7 @@ def main():
             dev=dev, tests=tests, steps=args.bench_steps, inits=args.bench_init, fps=args.fps, unit=unit, lr=args.pose_lr,
             warmup=args.bench_warmup, render_reps=args.bench_render_reps, map_nums=fnums, map_poses=poses_np,
             interp=E.interpolate_poses(poses_np, [E.fnum(x) for x in tests], fnums),
-            load=lambda name: E.load_image(os.path.join(args.scene_dir, "images", name), max(h, w)).to(dev),
+            load=lambda name: E.load_image(frame_image(args, name), max(h, w)).to(dev),
             medium=lambda num, pose: medium_for(modes[0], num, pose), render=render, score=score))
         mb = lambda q: os.path.getsize(q) / 1e6 if q and os.path.isfile(q) else 0.0
         n_far = int(g_far["n_out"]) if g_far is not None else 0
