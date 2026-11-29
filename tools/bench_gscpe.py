@@ -113,8 +113,45 @@ def run(ctx):
             out.update(psnr=sc[0], ssim=sc[1], lpips=sc[2], flow=flow_of(j, img, alpha))
         return out
 
+    def water_terms(parts, z):
+        bD, bB = [x.float() for x in parts["betas"](z.reshape(-1).clamp_min(1e-6))]
+        hw_ = z.shape[-2:]
+        return torch.exp(-bD * z.reshape(1, -1)).reshape(3, *hw_), torch.exp(-bB * z.reshape(1, -1)).reshape(3, *hw_)
+
+    def water_fit(query, parts, iters=60, pool=8, lr=0.05):
+        F_ = torch.nn.functional
+        I, J, B = parts["I"].float(), parts["J"].float(), parts["binf"].float()
+        al, z = parts["alpha"].float().reshape(1, *I.shape[-2:]), parts["depth"].float().reshape(1, *I.shape[-2:])
+        if tuple(query.shape[-2:]) != tuple(I.shape[-2:]):
+            return None
+        k = max(1, int(pool))
+        lo = lambda x: F_.avg_pool2d(x[None], k)[0]
+        Q, Il, Jl, Bl, al_l = lo(query.float()), lo(I), lo(J), lo(B), lo(al)
+        zl = F_.avg_pool2d((z * al)[None], k)[0] / al_l.clamp_min(1e-6)
+        tD, tB = water_terms(parts, zl)
+        v0 = (1.0 - tB) * al_l + (1.0 - al_l)
+        prm = torch.zeros(3, 3, device=I.device, requires_grad=True)
+        opt = torch.optim.Adam([prm], lr=lr)
+        with torch.enable_grad():
+            for _ in range(int(iters)):
+                sD, sB, gB = torch.exp(prm[0])[:, None, None], torch.exp(prm[1])[:, None, None], torch.exp(prm[2])[:, None, None]
+                pred = Il + Jl * (tD ** sD - tD) + Bl * (gB * ((1.0 - tB ** sB) * al_l + (1.0 - al_l)) - v0)
+                loss = F_.huber_loss(pred, Q, delta=0.05)
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                opt.step()
+        return torch.exp(prm.detach())
+
+    def water_compose(parts, g):
+        I, J, B = parts["I"].float(), parts["J"].float(), parts["binf"].float()
+        al, z = parts["alpha"].float().reshape(1, *I.shape[-2:]), parts["depth"].float().reshape(1, *I.shape[-2:])
+        tD, tB = water_terms(parts, z)
+        v0 = (1.0 - tB) * al + (1.0 - al)
+        sD, sB, gB = g[0][:, None, None], g[1][:, None, None], g[2][:, None, None]
+        return (I + J * (tD ** sD - tD) + B * (gB * ((1.0 - tB ** sB) * al + (1.0 - al)) - v0)).clamp(0.0, 1.0)
+
     def check_reference():
-        fl, sc = [], []
+        fl, sc, scw = [], [], []
         for j in range(len(tests)):
             num = E.fnum(tests[j])
             if not min(map_nums) <= num <= max(map_nums):
@@ -125,9 +162,19 @@ def run(ctx):
                 if ctx.get("score") is not None:
                     sc.append(ctx["score"](img, imgs[j]))
             fl.append(flow_of(j, img, alpha))
+            if ctx.get("water") is not None and ctx.get("score") is not None:
+                with torch.no_grad():
+                    parts = ctx["water"](pt, num, half=False)
+                g = water_fit(imgs[j], parts)
+                if g is not None:
+                    with torch.no_grad():
+                        scw.append(ctx["score"](water_compose(parts, g), imgs[j]))
         fl = [x for x in fl if x is not None and np.isfinite(x)]
-        return dict(n=len(tests), flow=float(np.median(fl)) if fl else None, lpips=float(np.mean([x[2] for x in sc])) if sc else None,
-                    psnr=float(np.mean([x[0] for x in sc])) if sc else None)
+        out = dict(n=len(tests), flow=float(np.median(fl)) if fl else None, lpips=float(np.mean([x[2] for x in sc])) if sc else None,
+                   psnr=float(np.mean([x[0] for x in sc])) if sc else None)
+        if scw:
+            out.update(lpips_query_water=float(np.mean([x[2] for x in scw])), psnr_query_water=float(np.mean([x[0] for x in scw])))
+        return out
 
     def coarse(fq, p0, num, which, lz=loc):
         T = np.asarray(p0, dtype=np.float64)
@@ -156,6 +203,42 @@ def run(ctx):
                 break
         return dict(pose=T, ok=ok, iters=its, matches=matches, inliers=inliers, converged=conv, solver=solver, stages=sec,
                     seconds=float(sum(sec.values())))
+
+    def coarse_water(fq, p0, num, j, lz=loc):
+        T = np.asarray(p0, dtype=np.float64)
+        sec = dict(render=0.0, water=0.0, encoder=0.0, decoder=0.0, matching=0.0, pnp=0.0)
+        its, ok, matches, inliers, conv, solver, gains = 0, False, 0, 0, False, "none", None
+        for _ in range(n_c):
+            B.sync(dev)
+            a = time.time()
+            with torch.no_grad():
+                parts = ctx["water"](tens(T), num, half=False)
+            B.sync(dev)
+            sec["render"] += time.time() - a
+            a = time.time()
+            g = water_fit(imgs[j], parts)
+            with torch.no_grad():
+                ir = water_compose(parts, g) if g is not None else parts["I"].float()
+            B.sync(dev)
+            sec["water"] += time.time() - a
+            gains = None if g is None else g.cpu().numpy().round(4).tolist()
+            p2d, p3d, _, st = lz.match_render(fq, ir, parts["depth"].float(), parts["alpha"].float(), T)
+            for k in st:
+                sec[k] += st[k]
+            a = time.time()
+            sol = G.solve_pnp(p3d, p2d, lz.K, lz.reproj, T) if len(p2d) >= 6 else None
+            sec["pnp"] += time.time() - a
+            its += 1
+            if sol is None or not np.isfinite(sol["c2w"]).all():
+                break
+            ok, matches, inliers, solver = True, int(len(p2d)), int(sol["inliers"]), sol["solver"]
+            dt, dr = G.motion(T, sol["c2w"])
+            T = np.asarray(sol["c2w"], dtype=np.float64)
+            if dt <= eps_t * scale and dr <= eps_r:
+                conv = True
+                break
+        return dict(pose=T, ok=ok, iters=its, matches=matches, inliers=inliers, converged=conv, solver=solver, stages=sec,
+                    seconds=float(sum(sec.values())), gains=gains)
 
     def warp(j, pose, num, which, **over):
         return Wp.refine(imgs[j], pose, loc.K, lambda p: rgbd(p, num, which), lambda p: rgbd(p, num, "restored")[2],
@@ -244,6 +327,28 @@ def run(ctx):
         res["notes"].append("OpenCV is missing here, PnP ran as a robust least squares fit from the start pose in place of RANSAC")
     add("pose of the retrieved map frame", "start", rows_of(runs, "start"))
     add("coarse: render, match, PnP", "coarse", rows_of(runs, "coarse"), win)
+    if ctx.get("water") is not None and runs:
+        rw, w0 = [], time.time()
+        for j in range(len(tests)):
+            B.sync(dev)
+            a = time.time()
+            fq = loc.encode(imgs[j])
+            idx, _ = loc.retrieve(fq, 1)
+            B.sync(dev)
+            t_ret = time.time() - a
+            num = map_nums[idx[0]]
+            c = coarse_water(fq, loc.poses[idx[0]], num, j)
+            rw.append(dict(ok=c["ok"], sec=t_ret + c["seconds"], pose=c["pose"], ev=evaluate(j, c["pose"], num), inliers=c["inliers"], matches=c["matches"],
+                           gains=c["gains"], water_s=c["stages"]["water"] / max(c["iters"], 1)))
+            print("[gscpe] render with the query's water, frame %06d: %d inliers of %d matches in %d passes, gains of attenuation / backscatter / veil "
+                  "colour %s (%.2f s)" % (E.fnum(tests[j]), c["inliers"], c["matches"], c["iters"], c["gains"], t_ret + c["seconds"]), flush=True)
+        add("coarse: render with the query's water, match, PnP", "coarse_water", rw, (w0, time.time()))
+        use = rw[min(warm, max(len(rw) - 1, 0)):]
+        res["water_render"] = dict(inliers=float(np.mean([r["inliers"] for r in use])), matches=float(np.mean([r["matches"] for r in use])),
+                                   inliers_map_water=float(np.mean([x["coarse"]["inliers"] for x in runs[min(warm, max(len(runs) - 1, 0)):]])),
+                                   fit_seconds=float(np.mean([r["water_s"] for r in use])))
+        print("[gscpe] render with the query's water: %.0f inliers per query against %.0f with the map's water, water fit %.3f s per pass" % (
+            res["water_render"]["inliers"], res["water_render"]["inliers_map_water"], res["water_render"]["fit_seconds"]), flush=True)
     if not paper:
         add("refine: + masked warping", "refine", rows_of(runs, "refine"), win)
 

@@ -22,7 +22,7 @@ WIN = os.environ.get("WIN", "5")
 VIDEOS = os.environ.get("VIDEOS", "video1 video2 video3 video4").split()
 MODELS = os.environ.get("MODELS", "v20 splatt3r_ft splatt3r hloc").split()
 NAMES = {"v20": "Swimm3R (ours, v20)", "splatt3r_ft": "Splatt3R-FT-old", "splatt3r": "Splatt3R-Public", "splatt3r_v20map": "Splatt3R-Public on Swimm3R map", "v20sia": "Swimm3R v20 (sia map, feed fwd)", "v20post": "Swimm3R v20 + post hoc", "hloc": "hloc (SuperPoint + LightGlue)", "wat3r": "Wat3R"}
-ROWS = {"coarse: render, match, PnP": "render, match, PnP", "fast + check, TensorRT encoder": "fast path (TensorRT)", "hloc": "SfM map, retrieval, PnP", "wat3r: retrieval, Wat3R relative pose": "retrieval, feed forward relative pose"}
+ROWS = {"coarse: render, match, PnP": "render, match, PnP", "fast + check, TensorRT encoder": "fast path (TensorRT)", "hloc": "SfM map, retrieval, PnP", "wat3r: retrieval, Wat3R relative pose": "retrieval, feed forward relative pose", "coarse: render with the query's water, match, PnP": "render (query water), match, PnP"}
 BOOT = int(os.environ.get("BOOT", "2000"))
 
 
