@@ -8,13 +8,13 @@ case "$M" in
   v17) W0=ckpt/joint_s3r_v17/weights; H0=ckpt/head_s3r_v17/final_splatt3r.pth; E0=0015 ;;
   v18e10) W0=ckpt/joint_s3r_v18e10/weights; H0=ckpt/head_s3r_v18e10/final_splatt3r.pth; E0=0009 ;;
   v20) W0=ckpt/joint_s3r_v20/weights; H0=ckpt/head_s3r_v20/final_splatt3r.pth; E0=0019 ;;
-  splatt3r) W0=""; H0=""; E0="" ;;
+  splatt3r|splatt3r_v20map) W0=""; H0=""; E0="" ;;
   splatt3r_ft) W0=ckpt/joint_splatt3r_ft/weights; H0=ckpt/head_splatt3r_ft/final_splatt3r.pth; E0=0019 ;;
   v13c) W0=ckpt/joint_s3r_v12/weights; H0=ckpt/head_s3r_v13c/final_splatt3r.pth; E0=0019 ;;
   *) W0=""; H0=""; E0=0019 ;;
 esac
 W="${WEIGHTS:-$W0}"
-if [ "$M" = splatt3r ]; then
+if [ "$M" = splatt3r ] || [ "$M" = splatt3r_v20map ]; then
   LORA=""; PHYS=""
 elif [ "$M" = splatt3r_ft ]; then
   LORA="${LORA:-$W/${E0}_lora.pth}"; PHYS=""
@@ -24,6 +24,8 @@ else
 fi
 H="${HEAD:-$H0}"
 TAG0="${TAG:-}"
+MM="$M"
+[ "$M" = splatt3r_v20map ] && MM=v20
 TAG="${TAG:+_$TAG}"
 SCENE="${SCENE:-data/video1}"
 SCENE="${SCENE%/}"
@@ -32,7 +34,7 @@ APX="${APX:-6}"
 LOC=(--anchor_px "$APX" --min_conf_thr "$CONF" --fps 5 --medium_raster s2 --binf_veil)
 [ "$M" = v20 ] && LOC+=(--light_eval veil)
 case "$M" in
-  v17|v18e10|v20|v13c|splatt3r|splatt3r_ft) ;;
+  v17|v18e10|v20|v13c|splatt3r|splatt3r_ft|splatt3r_v20map) ;;
   *) echo "usage: [TAG=name LORA=path PHYS=path HEAD=path EVERY=n HOLD=n REF=poses SCENE=folder FIXED_SPLIT=1] run.sh [v17|v13c] [out_dir] [benchmark options, --proto for the localization protocol, --gscpe for the GS-CPE protocol]"; echo "EVERY=1 maps all frames as the reference, EVERY=4 maps every 4th of all frames and localizes the others"; echo "HOLD=12 BLOCK=3 holds out three consecutive frames in the middle of every 12 as queries (HOLD=4 every 4th frame). HOLD_MAP=register (default): Stage 1 maps the other frames alone and every query is registered into that fixed map for its reference pose; moved: the reference comes from another reconstruction of all frames (REF, or the mapping of all frames) through a similarity; same: one reconstruction of all frames, the queries left out of the Gaussian map only"; echo "SCENE=data/sealoc_s1 (default data/video1) takes the images and splits of another scene folder, its name is added to the output folders. FIXED_SPLIT=1 maps the train_files.txt of the scene and localizes the test_files of its split.json, the reference REF of all frames is moved into the map through a similarity on the map frames (HOLD_MAP=moved)"; exit 1 ;;
 esac
 if [ "$(cd "$SCENE" 2>/dev/null && pwd -P)" != "$(cd "$D/data/video1" 2>/dev/null && pwd -P)" ]; then
@@ -63,7 +65,7 @@ if [ "$HOLD" != 0 ]; then
   [ "$BLOCK" -ge 1 ] && [ "$BLOCK" -lt "$HOLD" ] || { echo "BLOCK must be 1 or more and below HOLD"; exit 1; }
   HB="$HOLD"
   [ "$BLOCK" = 1 ] || HB="${HOLD}b${BLOCK}"
-  SD="$OUT/map_${M}${TAG}_hold${HB}w${WIN}"
+  SD="$OUT/map_${MM}${TAG}_hold${HB}w${WIN}"
   RS=""
   [ "$HM" = register ] && [ "${REF_MATCHER:-ours}" = loftr ] && RS="_loftr"
   case "$HM" in register) O="$OUT/${M}${TAG}_hold${HB}w${WIN}${RS}" ;; moved) O="$OUT/${M}${TAG}_hold${HB}w${WIN}_moved" ;; same) SD="$OUT/split_${M}${TAG}_hold${HB}"; O="$OUT/${M}${TAG}_hold${HB}_same" ;; esac
@@ -75,12 +77,12 @@ if [ "$HOLD" != 0 ]; then
   SPLIT="$BLOCK consecutive frames of every $HOLD are queries, test $BLOCK : train $((HOLD - BLOCK))"
   if [ "$HM" = same ]; then
     echo "map frames: $(wc -l < "$SD/frames.txt") of $(wc -l < "$SD/all.txt") ($SPLIT), $NQ queries; one Stage 1 reconstruction of all frames gives every pose, the queries are left out of the Gaussian map, the medium field and the retrieval store, and their poses there are the reference (the queries do take part in that reconstruction)"
-    if [ ! -f "$OUT/map_${M}${TAG}_all/scene.pkl" ]; then
+    if [ ! -f "$OUT/map_${MM}${TAG}_all/scene.pkl" ]; then
       echo "the Stage 1 reconstruction of all frames is missing: it is made first (EVERY=1)"
       HOLD=0 REF= SCENE="$SCENE" TAG="$TAG0" WIN=5 EVERY=1 bash "$D/run.sh" "$M" "$OUT"
     fi
-    [ -f "$OUT/map_${M}${TAG}_all/scene.pkl" ] || { echo "no reconstruction of all frames at $OUT/map_${M}${TAG}_all, stopped"; exit 1; }
-    MP="$OUT/map_${M}${TAG}_all"
+    [ -f "$OUT/map_${MM}${TAG}_all/scene.pkl" ] || { echo "no reconstruction of all frames at $OUT/map_${MM}${TAG}_all, stopped"; exit 1; }
+    MP="$OUT/map_${MM}${TAG}_all"
     EXTRA=(--split_json "$SD/split.json" --map_holdout "$SD/split.json" --proto_ref_frames 2)
   elif [ "$HM" = register ]; then
     MP="$SD"
@@ -105,19 +107,19 @@ if [ "$HOLD" != 0 ]; then
       if [ -f "$RDEP" ]; then EXTRA+=(--proto_ref_depth "$RDEP"); echo "reference depth for the percentages: $RDEP"; fi
       if [ "${REF_LOCAL:-0}" != 0 ]; then EXTRA+=(--proto_ref_local "$REF_LOCAL"); echo "reference moved in query by query by a similarity on the $REF_LOCAL nearest map frames"; fi
     else
-      if [ ! -f "$OUT/map_${M}${TAG}_all/scene.pkl" ]; then
+      if [ ! -f "$OUT/map_${MM}${TAG}_all/scene.pkl" ]; then
         echo "the mapping of all frames, the reference of the queries, is missing: it is made first (EVERY=1)"
         HOLD=0 REF= SCENE="$SCENE" TAG="$TAG0" WIN=5 EVERY=1 bash "$D/run.sh" "$M" "$OUT"
       fi
-      [ -f "$OUT/map_${M}${TAG}_all/scene.pkl" ] || { echo "no reference mapping at $OUT/map_${M}${TAG}_all, stopped"; exit 1; }
-      EXTRA+=(--proto_ref_scene "$OUT/map_${M}${TAG}_all" --proto_ref_frames 2)
+      [ -f "$OUT/map_${MM}${TAG}_all/scene.pkl" ] || { echo "no reference mapping at $OUT/map_${MM}${TAG}_all, stopped"; exit 1; }
+      EXTRA+=(--proto_ref_scene "$OUT/map_${MM}${TAG}_all" --proto_ref_frames 2)
     fi
   fi
 elif [ "${FIXED_SPLIT:-0}" = 1 ]; then
   [ -f "$SCENE/train_files.txt" ] && [ -f "$SCENE/split.json" ] || { echo "FIXED_SPLIT=1 needs $SCENE/train_files.txt and $SCENE/split.json"; exit 1; }
   [ "${HOLD_MAP:-moved}" = moved ] || { echo "FIXED_SPLIT=1 takes HOLD_MAP=moved only, registration by frame number does not hold across visits"; exit 1; }
   [ -n "$REF" ] && [ -e "$REF" ] || { echo "FIXED_SPLIT=1 needs REF, the reference poses of the map frames and the queries (REF=${REF:-unset})"; exit 1; }
-  MP="$OUT/map_${M}${TAG}_fixed"
+  MP="$OUT/map_${MM}${TAG}_fixed"
   O="$OUT/${M}${TAG}_fixed_moved"
   mkdir -p "$MP" "$O"
   cp "$SCENE/train_files.txt" "$MP/frames.txt"
@@ -129,7 +131,7 @@ elif [ "${FIXED_SPLIT:-0}" = 1 ]; then
   if [ "${REF_LOCAL:-0}" != 0 ]; then EXTRA+=(--proto_ref_local "$REF_LOCAL"); echo "reference moved in query by query by a similarity on the $REF_LOCAL nearest map frames"; fi
   if [ "${TRT:-0}" = 1 ]; then EXTRA+=(--trt_encoder); fi
 elif [ "$EVERY" != 0 ]; then
-  if [ "$EVERY" = 1 ]; then MP="$OUT/map_${M}${TAG}_all"; O="$OUT/${M}${TAG}_all"; else MP="$OUT/map_${M}${TAG}_every${EVERY}w${WIN}"; O="$OUT/${M}${TAG}_every${EVERY}w${WIN}"; fi
+  if [ "$EVERY" = 1 ]; then MP="$OUT/map_${MM}${TAG}_all"; O="$OUT/${M}${TAG}_all"; else MP="$OUT/map_${MM}${TAG}_every${EVERY}w${WIN}"; O="$OUT/${M}${TAG}_every${EVERY}w${WIN}"; fi
   mkdir -p "$MP" "$O"
   ls "$SCENE/images" | grep -E '\.(jpg|jpeg|png)$' | sort > "$MP/all.txt"
   awk -v s="$EVERY" '{a[NR]=$0} END{for(i=1;i<=NR;i+=s) print a[i]; if ((NR-1)%s!=0) print a[NR]}' "$MP/all.txt" > "$MP/frames.txt"
@@ -137,26 +139,30 @@ elif [ "$EVERY" != 0 ]; then
   echo "mapping frames: $(wc -l < "$MP/frames.txt") of $(wc -l < "$MP/all.txt") (every ${EVERY} of all frames), the other $(( $(wc -l < "$MP/all.txt") - $(wc -l < "$MP/frames.txt") )) are queries, pair window $WIN"
   EXTRA=(--split_json "$MP/split.json")
   if [ "$EVERY" != 1 ]; then
-    if [ ! -f "$OUT/map_${M}${TAG}_all/scene.pkl" ]; then
+    if [ ! -f "$OUT/map_${MM}${TAG}_all/scene.pkl" ]; then
       echo "the mapping of all frames, the reference of the sparse maps, is missing: it is made first (EVERY=1)"
       SCENE="$SCENE" TAG="$TAG0" WIN=5 EVERY=1 bash "$D/run.sh" "$M" "$OUT"
     fi
-    [ -f "$OUT/map_${M}${TAG}_all/scene.pkl" ] || { echo "no reference mapping at $OUT/map_${M}${TAG}_all, stopped"; exit 1; }
-    EXTRA+=(--proto_ref_scene "$OUT/map_${M}${TAG}_all" --proto_ref_frames 2)
+    [ -f "$OUT/map_${MM}${TAG}_all/scene.pkl" ] || { echo "no reference mapping at $OUT/map_${MM}${TAG}_all, stopped"; exit 1; }
+    EXTRA+=(--proto_ref_scene "$OUT/map_${MM}${TAG}_all" --proto_ref_frames 2)
   fi
 else
-  if [ "$STRIDE" = 1 ] && [ "$WIN" = 5 ]; then MP="$OUT/map_${M}${TAG}"; O="$OUT/$M$TAG"; else MP="$OUT/map_${M}${TAG}_s${STRIDE}w${WIN}"; O="$OUT/${M}${TAG}_s${STRIDE}w${WIN}"; fi
+  if [ "$STRIDE" = 1 ] && [ "$WIN" = 5 ]; then MP="$OUT/map_${MM}${TAG}"; O="$OUT/$M$TAG"; else MP="$OUT/map_${MM}${TAG}_s${STRIDE}w${WIN}"; O="$OUT/${M}${TAG}_s${STRIDE}w${WIN}"; fi
   mkdir -p "$MP" "$O"
   awk -v s="$STRIDE" '{a[NR]=$0} END{for(i=1;i<=NR;i+=s) print a[i]; if ((NR-1)%s!=0) print a[NR]}' "$SCENE/train_files.txt" > "$MP/frames.txt"
   echo "mapping frames: $(wc -l < "$MP/frames.txt") of $(wc -l < "$SCENE/train_files.txt") (every ${STRIDE}), pair window $WIN"
 fi
-if [ "$M" = splatt3r ]; then
+if [ "$M" = splatt3r ] || [ "$M" = splatt3r_v20map ]; then
   SH="${SPLATT3R_HEAD:-ckpt/splatt3r/gaussian_head.pth}"
   [ -f "$SH" ] || { echo "missing $SH"; exit 1; }
   MAPARGS=(--pure_mast3r)
   HEADARGS=(--lora "" --physics "" --splatt3r_ckpt "$SH" --no_water)
   LOC=(--min_conf_thr "$CONF" --fps 5)
   echo "model: public Splatt3R (public MASt3R backbone, public Splatt3R Gaussian head, no water model), drawn by the same rasteriser as our map"
+  if [ "$M" = splatt3r_v20map ]; then
+    echo "model: the public Splatt3R head on the Stage 1 map of Swimm3R v20 ($MP): same map frames, poses and points as ours, only the Gaussian head and its render differ"
+    [ -f "$MP/mapping_seconds" ] || { echo "no Swimm3R v20 map at $MP, run v20 first (or fetch its map)"; exit 1; }
+  fi
 elif [ "$M" = splatt3r_ft ]; then
   for f in "$LORA" "$H" "$(dirname "$(dirname "$LORA")")/train_encoder_args.json"; do [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
   MAPARGS=(--finetuned_model "$LORA")
@@ -179,6 +185,6 @@ fi
 if [ "${MAP_ONLY:-0}" = 1 ]; then echo "mapping only: $MP ($(cat "$MP/mapping_seconds") s on $(cat "$MP/mapping_host" 2>/dev/null || echo this device))"; exit 0; fi
 if [ "$EVERY" = 1 ]; then echo "mapping of all frames done in $(cat "$MP/mapping_seconds") s, the reference of the EVERY=N runs: $MP"; exit 0; fi
 MED=(--medium field)
-if [ "$M" = splatt3r ] || [ "$M" = splatt3r_ft ]; then MED=(); fi
+if [ "$M" = splatt3r ] || [ "$M" = splatt3r_ft ] || [ "$M" = splatt3r_v20map ]; then MED=(); fi
 python tools/stage1_splatt3r.py --scene_dir "$MP" --data_dir "$SCENE" "${HEADARGS[@]}" "${LOC[@]}" ${MED[@]+"${MED[@]}"} --out_dir "$O/loc" --bench \
   --bench_mapping_seconds "$(cat "$MP/mapping_seconds")" ${EXTRA[@]+"${EXTRA[@]}"} "${@:3}"

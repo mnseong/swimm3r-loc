@@ -20,8 +20,8 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else "out"
 MODE = sys.argv[2] if len(sys.argv) > 2 else "moved"
 WIN = os.environ.get("WIN", "5")
 VIDEOS = os.environ.get("VIDEOS", "video1 video2 video3 video4").split()
-MODELS = os.environ.get("MODELS", "v20 splatt3r_ft splatt3r hloc").split()
-NAMES = {"v20": "Swimm3R (ours, v20)", "splatt3r_ft": "Splatt3R fine tuned", "splatt3r": "Splatt3R (public)", "hloc": "hloc (SuperPoint + LightGlue)"}
+MODELS = os.environ.get("MODELS", "v20 splatt3r_v20map splatt3r_ft splatt3r hloc").split()
+NAMES = {"v20": "Swimm3R (ours, v20)", "splatt3r_ft": "Splatt3R-FT-old", "splatt3r": "Splatt3R-Public", "splatt3r_v20map": "Splatt3R-Public on Swimm3R map", "hloc": "hloc (SuperPoint + LightGlue)"}
 ROWS = {"coarse: render, match, PnP": "render, match, PnP", "fast + check, TensorRT encoder": "fast path (TensorRT)", "hloc": "SfM map, retrieval, PnP"}
 BOOT = int(os.environ.get("BOOT", "2000"))
 
