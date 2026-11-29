@@ -27,7 +27,9 @@ TAG0="${TAG:-}"
 TAG="${TAG:+_$TAG}"
 SCENE="${SCENE:-data/video1}"
 SCENE="${SCENE%/}"
-LOC=(--anchor_px 6 --min_conf_thr 0.5 --fps 5 --medium_raster s2 --binf_veil)
+CONF="${CONF:-0.5}"
+APX="${APX:-6}"
+LOC=(--anchor_px "$APX" --min_conf_thr "$CONF" --fps 5 --medium_raster s2 --binf_veil)
 [ "$M" = v20 ] && LOC+=(--light_eval veil)
 case "$M" in
   v17|v18e10|v20|v13c|splatt3r|splatt3r_ft) ;;
@@ -153,13 +155,13 @@ if [ "$M" = splatt3r ]; then
   [ -f "$SH" ] || { echo "missing $SH"; exit 1; }
   MAPARGS=(--pure_mast3r)
   HEADARGS=(--lora "" --physics "" --splatt3r_ckpt "$SH" --no_water)
-  LOC=(--min_conf_thr 0.5 --fps 5)
+  LOC=(--min_conf_thr "$CONF" --fps 5)
   echo "model: public Splatt3R (public MASt3R backbone, public Splatt3R Gaussian head, no water model), drawn by the same rasteriser as our map"
 elif [ "$M" = splatt3r_ft ]; then
   for f in "$LORA" "$H" "$(dirname "$(dirname "$LORA")")/train_encoder_args.json"; do [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
   MAPARGS=(--finetuned_model "$LORA")
   HEADARGS=(--lora "$LORA" --physics "" --head "$H" --no_water)
-  LOC=(--min_conf_thr 0.5 --fps 5)
+  LOC=(--min_conf_thr "$CONF" --fps 5)
   echo "model: Splatt3R fine tuned on our data (MASt3R backbone with its LoRA trained by the depth loss, Splatt3R Gaussian head trained on the underwater frames, no water model), drawn by the same rasteriser as our map"
 else
   for f in "$LORA" "$PHYS" "$H" "$(dirname "$(dirname "$LORA")")/train_encoder_args.json"; do [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
