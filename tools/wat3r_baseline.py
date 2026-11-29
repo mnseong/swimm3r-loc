@@ -189,6 +189,64 @@ def write_colmap(ws, names, src_images, c2w, K_img, hw_img, pts, cols, all_names
             f.write("%d %.6f %.6f %.6f %d %d %d 0.0\n" % (j + 1, pts[j, 0], pts[j, 1], pts[j, 2], cols[j, 0], cols[j, 1], cols[j, 2]))
 
 
+def chunk_spans(n, size, overlap):
+    if size <= 0 or size >= n:
+        return [(0, n)]
+    step = max(1, size - overlap)
+    out, s = [], 0
+    while True:
+        e = min(n, s + size)
+        out.append((max(0, e - size), e))
+        if e == n:
+            return out
+        s += step
+
+
+def forward_chunked(model, imgs, dev, size, overlap):
+    import torch
+    import loc_geom as G
+    n = int(imgs.shape[0])
+    spans = chunk_spans(n, size, overlap)
+    c2w, K = np.tile(np.eye(4), (n, 1, 1)), np.zeros((n, 3, 3))
+    depth, conf, pts, pconf = [None] * n, [None] * n, [None] * n, [None] * n
+    done = np.zeros(n, dtype=bool)
+    secs, junctions = 0.0, []
+    for s, e in spans:
+        sync()
+        t0 = time.time()
+        m = forward(model, imgs[s:e], dev)
+        sync()
+        secs += time.time() - t0
+        mp = forward(model, imgs[s:e], dev, need_depth=False, need_point=True)
+        idx = np.arange(s, e)
+        old = idx[done[idx]]
+        sc, R, t = 1.0, np.eye(3), np.zeros(3)
+        if len(old):
+            fit = G.fit_poses(m["c2w"][old - s], c2w[old])
+            if fit is None:
+                raise RuntimeError("the frames %d to %d share no usable overlap with the frames before" % (s, e))
+            sc, R, t = fit
+            moved = np.stack([G.move_pose(sc, R, t, p) for p in m["c2w"][old - s]])
+            ext = float(np.linalg.norm(np.ptp(c2w[done][:, :3, 3], axis=0))) or 1.0
+            junctions.append(dict(span=[int(s), int(e)], overlap=int(len(old)), scale=float(sc),
+                                  rot=float(np.median([G.angle(a[:3, :3], b[:3, :3]) for a, b in zip(moved, c2w[old])])),
+                                  pos=float(np.median(np.linalg.norm(moved[:, :3, 3] - c2w[old][:, :3, 3], axis=1)) / ext)))
+        Rt = torch.as_tensor(R, dtype=torch.float32, device=mp["points"].device)
+        tt = torch.as_tensor(t, dtype=torch.float32, device=mp["points"].device)
+        for j, i in enumerate(idx):
+            if done[i]:
+                continue
+            c2w[i] = G.move_pose(sc, R, t, m["c2w"][j])
+            K[i] = m["K"][j]
+            depth[i] = m["depth"][j] * sc
+            conf[i] = m["conf"][j]
+            pts[i] = float(sc) * mp["points"][j] @ Rt.T + tt
+            pconf[i] = mp["points_conf"][j]
+            done[i] = True
+        del mp
+    return dict(c2w=c2w, K=K, depth=np.stack(depth), conf=np.stack(conf)), dict(points=torch.stack(pts), points_conf=torch.stack(pconf)), secs, spans, junctions
+
+
 def build_map(args, scene, O, refs, queries):
     import torch
     from PIL import Image
@@ -200,11 +258,19 @@ def build_map(args, scene, O, refs, queries):
     hw_proc = tuple(int(s) for s in imgs.shape[-2:])
     forward(model, imgs[:2], dev)
     sync()
-    t0 = time.time()
-    m = forward(model, imgs, dev)
-    sync()
-    t_map = time.time() - t0
-    mp = forward(model, imgs, dev, need_depth=False, need_point=True)
+    if args.chunk > 0:
+        m, mp, t_map, spans, junctions = forward_chunked(model, imgs, dev, args.chunk, args.overlap)
+        print("[wat3r] map in %d windows of %d frames with %d frames overlap, joined by a pose aware similarity on the shared frames; "
+              "junction residual median rotation %.2f deg, position %.2f %% of the extent so far" % (
+                  len(spans), args.chunk, args.overlap, float(np.median([j["rot"] for j in junctions])) if junctions else 0.0,
+                  100 * float(np.median([j["pos"] for j in junctions])) if junctions else 0.0), flush=True)
+    else:
+        t0 = time.time()
+        m = forward(model, imgs, dev)
+        sync()
+        t_map = time.time() - t0
+        mp = forward(model, imgs, dev, need_depth=False, need_point=True)
+        spans, junctions = [(0, len(refs))], []
     corres = point_corres(mp["points"], mp["points_conf"], tuple(int(s_) for s_ in imgs.shape[-2:]), Image.open(images / refs[0]).size[::-1])
     del mp
     gdesc = describe(model, imgs, dev)
@@ -230,12 +296,13 @@ def build_map(args, scene, O, refs, queries):
     info = dict(frames=len(refs), refs=list(refs), seconds=t_map, host=socket.gethostname(), device=torch.cuda.get_device_name(dev) if dev.type == "cuda" else "cpu",
                 peak_gib=peak, hw_proc=list(hw_proc), hw_img=list(hw_img), weights=os.environ.get("WAT3R_WEIGHTS", "lsxi77777/Wat3R"),
                 points=int(len(pts)), conf_pct=args.conf_pct, depth_median=float(np.median(m["depth"][keep])),
-                path_length=float(np.linalg.norm(np.diff(ctr, axis=0), axis=1).sum()), focal_median=float(np.median(K_img[:, 0, 0])))
+                path_length=float(np.linalg.norm(np.diff(ctr, axis=0), axis=1).sum()), focal_median=float(np.median(K_img[:, 0, 0])),
+                chunk=int(args.chunk), overlap=int(args.overlap), windows=[list(map(int, s_)) for s_ in spans], junctions=junctions)
     json.dump(info, open(work / "map_info.json", "w"), indent=1)
-    print("[wat3r] map: %d map frames in one pass, %.1f s on %s (peak %.1f GiB), Wat3R size %dx%d, focal median %.1f px at %dx%d, depth median %.3f, "
+    print("[wat3r] map: %d map frames in %s, %.1f s on %s (peak %.1f GiB), Wat3R size %dx%d, focal median %.1f px at %dx%d, depth median %.3f, "
           "WaterSplatting input %s with %d points (confidence above the %g percentile)" % (
-              len(refs), t_map, info["device"], peak, hw_proc[1], hw_proc[0], info["focal_median"], hw_img[1], hw_img[0], info["depth_median"],
-              O / "ws", len(pts), args.conf_pct), flush=True)
+              len(refs), "one pass" if len(spans) == 1 else "%d windows" % len(spans), t_map, info["device"], peak, hw_proc[1], hw_proc[0],
+              info["focal_median"], hw_img[1], hw_img[0], info["depth_median"], O / "ws", len(pts), args.conf_pct), flush=True)
 
 
 def align(pred, mp):
@@ -352,6 +419,8 @@ def main():
     ap.add_argument("--block", type=int, default=3)
     ap.add_argument("--conf_pct", type=float, default=50.0)
     ap.add_argument("--max_points", type=int, default=2000000)
+    ap.add_argument("--chunk", type=int, default=0, help="map frames per Wat3R pass (its training uses 2 to 12 frames), 0 for one pass over all")
+    ap.add_argument("--overlap", type=int, default=6, help="--chunk: frames shared by consecutive windows, the similarity that joins them")
     ap.add_argument("--retrieval", type=int, default=10)
     ap.add_argument("--ref", default=None, help="reference poses (default SCENE/ref.json)")
     ap.add_argument("--ref_local", type=int, default=10)
