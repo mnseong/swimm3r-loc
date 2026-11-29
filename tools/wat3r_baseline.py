@@ -355,6 +355,7 @@ def main():
     ap.add_argument("--retrieval", type=int, default=10)
     ap.add_argument("--ref", default=None, help="reference poses (default SCENE/ref.json)")
     ap.add_argument("--ref_local", type=int, default=10)
+    ap.add_argument("--limit", type=int, default=0, help="localize only the first N queries (a quick check), 0 for all")
     ap.add_argument("--fixed_split", action="store_true", help="map frames from SCENE/train_files.txt, queries the test_files of SCENE/split.json (run_pamir.sh)")
     args = ap.parse_args()
     scene = Path(args.scene).resolve()
@@ -375,6 +376,9 @@ def main():
     if args.stage == "map":
         build_map(args, scene, O, refs, queries)
         return
+    if args.limit > 0:
+        queries = queries[:args.limit]
+        print("[wat3r] quick check: the first %d queries only" % len(queries), flush=True)
     est, secs, mnames, mposes, meta, extra = localize(args, scene, O, refs, queries)
     score(args, scene, O, v, queries, mnames, mposes, est, secs, meta, extra, "wat3r: retrieval, Wat3R relative pose")
 
