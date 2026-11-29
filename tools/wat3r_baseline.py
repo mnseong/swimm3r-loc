@@ -52,12 +52,12 @@ def preprocess(paths):
     return load_and_preprocess_images([str(p) for p in paths], mode="max", target_size=518)
 
 
-def forward(model, imgs, dev, need_depth=True):
+def forward(model, imgs, dev, need_depth=True, need_point=False):
     import torch
     from wat3r.utils.pose_enc import pose_encoding_to_extri_intri
     x = imgs.to(dev)
     with torch.no_grad(), torch.autocast(device_type=dev.type, dtype=dtype_for(dev), enabled=dev.type == "cuda"):
-        pr = model(x, need_point=False, need_depth=need_depth)
+        pr = model(x, need_point=need_point, need_depth=need_depth)
     ext, intr = pose_encoding_to_extri_intri(pr["pose_enc"], x.shape[-2:])
     e = ext[0].float().cpu().numpy().astype(np.float64)
     c2w = np.tile(np.eye(4), (e.shape[0], 1, 1))
@@ -67,7 +67,43 @@ def forward(model, imgs, dev, need_depth=True):
     if need_depth:
         out["depth"] = pr["depth"][0, ..., 0].float().cpu().numpy()
         out["conf"] = pr["depth_conf"][0].float().cpu().numpy()
+    if need_point:
+        out["points"] = pr["world_points"][0].float()
+        out["points_conf"] = pr["world_points_conf"][0].float()
     return out
+
+
+def point_corres(points, conf, hw_proc, hw_img, window=5, stride=4, per_pair=500):
+    import torch
+    n, h, w = conf.shape
+    v, u = torch.meshgrid(torch.arange(0, h, stride, device=points.device), torch.arange(0, w, stride, device=points.device), indexing="ij")
+    P, C, X = [], [], []
+    for i in range(n):
+        p_, c_ = points[i][v, u].reshape(-1, 3), conf[i][v, u].reshape(-1)
+        keep = (c_ >= c_.median()) & torch.isfinite(p_).all(-1)
+        P.append(p_[keep])
+        C.append(c_[keep])
+        X.append(torch.stack([(u.reshape(-1)[keep] + 0.5) * (hw_img[1] / float(hw_proc[1])), (v.reshape(-1)[keep] + 0.5) * (hw_img[0] / float(hw_proc[0]))], -1))
+    g = torch.Generator(device="cpu").manual_seed(0)
+    pairs = []
+    for i in range(n):
+        for j in range(i + 1, min(n, i + window + 1)):
+            d = torch.cdist(P[i], P[j])
+            dij, nij = d.min(1)
+            nji = d.argmin(0)
+            mutual = nji[nij] == torch.arange(len(nij), device=d.device)
+            if int(mutual.sum()) < 8:
+                continue
+            ii = torch.nonzero(mutual).reshape(-1)
+            dd = dij[ii]
+            ii = ii[dd <= 2.0 * dd.median()]
+            if len(ii) < 8:
+                continue
+            sel = ii[torch.randperm(len(ii), generator=g)[:per_pair].to(ii.device)]
+            jj = nij[sel]
+            wgt = torch.sqrt(C[i][sel] * C[j][jj])
+            pairs.append((i, j, X[i][sel].cpu().numpy(), X[j][jj].cpu().numpy(), (wgt / wgt.mean()).cpu().numpy()))
+    return pairs
 
 
 def describe(model, imgs, dev):
@@ -168,6 +204,9 @@ def build_map(args, scene, O, refs, queries):
     m = forward(model, imgs, dev)
     sync()
     t_map = time.time() - t0
+    mp = forward(model, imgs, dev, need_depth=False, need_point=True)
+    corres = point_corres(mp["points"], mp["points_conf"], tuple(int(s_) for s_ in imgs.shape[-2:]), Image.open(images / refs[0]).size[::-1])
+    del mp
     gdesc = describe(model, imgs, dev)
     peak = float(torch.cuda.max_memory_allocated(dev) / 2 ** 30) if dev.type == "cuda" else 0.0
     K_img = scale_K(m["K"], hw_proc, hw_img)
@@ -184,6 +223,9 @@ def build_map(args, scene, O, refs, queries):
         sel = np.sort(rng.choice(len(pts), args.max_points, replace=False))
         pts, rgb = pts[sel], rgb[sel]
     write_colmap(O / "ws", refs, images, m["c2w"], K_img, hw_img, pts, rgb, all_names=list(refs) + list(queries))
+    from ws_corres import save as save_corres
+    E_, nc_ = save_corres(str(O / "ws"), list(refs), corres, 500, "mutual nearest neighbours of the Wat3R point maps (point head) within 5 frames")
+    print("[wat3r] correspondences for the 3R-GS epipolar term: %d pairs, %d matches (mutual nearest points of the point head, frames within 5)" % (E_, nc_), flush=True)
     ctr = m["c2w"][:, :3, 3]
     info = dict(frames=len(refs), refs=list(refs), seconds=t_map, host=socket.gethostname(), device=torch.cuda.get_device_name(dev) if dev.type == "cuda" else "cpu",
                 peak_gib=peak, hw_proc=list(hw_proc), hw_img=list(hw_img), weights=os.environ.get("WAT3R_WEIGHTS", "lsxi77777/Wat3R"),
