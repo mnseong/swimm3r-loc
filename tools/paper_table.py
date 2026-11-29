@@ -107,9 +107,10 @@ for m in MODELS:
 ref_t = [x[0] for x in refchk.values() if x[0] is not None]
 ref_r = [x[1] for x in refchk.values() if x[1] is not None]
 flag22 = bool(ref_t and ref_r and (max(ref_t) > 2.0 or max(ref_r) > 2.0))
+REFNAME = {"glomap": "GLOMAP (SIFT, non deep)"}.get(next((g.get("reference") for g in res.values() if g and g.get("reference")), None), "GLUEMAP")
 W = 150
 L = ["=" * W,
-     " Localization on Barbados videos %s, split of GS-CPE (3 of every 12 frames are queries, never mapped), reference GLUEMAP moved into each map by a" % ", ".join(v.replace("video", "") for v in VIDEOS),
+     " Localization on Barbados videos %s, split of GS-CPE (3 of every 12 frames are queries, never mapped), reference %s moved into each map by a" % (", ".join(v.replace("video", "") for v in VIDEOS), REFNAME),
      " similarity on the 10 map frames nearest to the query, RTE in percent of the reference depth moved into that map (one denominator for every method),",
      " RRE in degrees, recall in percent of the queries, ATE = RMSE of the RTE of the localized queries, FPS = 1 / mean seconds per query on the device of the run",
      "-" * W,
