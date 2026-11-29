@@ -25,5 +25,5 @@ for V in ${VIDEOS:-video1 video2 video3 video4}; do
 done
 if [ "$RMODE" = common ]; then python tools/compare_models.py "$OUT" moved; else python tools/compare_models.py "$OUT"; fi
 if [ "$RMODE" = common ]; then
-  if [ "${HLOC:-1}" = 1 ] && bash run_hloc.sh "$OUT"; then :; else MODELS="${OURS:-v20} splatt3r_v20map splatt3r_ft splatt3r hloc" python tools/paper_table.py "$OUT" moved; fi
+  if [ "${HLOC:-1}" = 1 ] && bash run_hloc.sh "$OUT"; then :; else MODELS="${OURS:-v20} splatt3r_ft splatt3r hloc" python tools/paper_table.py "$OUT" moved; fi
 fi
