@@ -86,9 +86,12 @@ def render(barbados=None, glomap=None, pamir_rows=None, pamir_ref=None, videos=P
     keys = sorted(set(btab) | set(prow), key=lambda k: (ORDER.index(k[0]) if k[0] in ORDER else len(ORDER), list(PT.ROWS).index(k[1])))
     if not keys:
         return " [table] no scores found" + ("" if not missing else " for " + ", ".join(NAME.get(m, m) for m in missing))
-    B = lambda k, s: (btab[k]["pooled"].get(s) if k in btab else None)
+    fin = lambda x: x is not None and np.isfinite(x)
+    B0 = lambda k, s: (btab[k]["pooled"].get(s) if k in btab else None)
+    B = lambda k, s: (None if s == "rre" and not fin(B0(k, "rte")) else B0(k, s))
     G = lambda k: (gtab[k]["pooled"]["r5_5"] if k in gtab else None)
-    P = lambda k, grp, s: ((prow.get(k) or {}).get(grp) or {}).get(s)
+    P0 = lambda k, grp, s: ((prow.get(k) or {}).get(grp) or {}).get(s)
+    P = lambda k, grp, s: (None if s == "rre" and not fin(P0(k, grp, "rte")) else P0(k, grp, s))
     hb = dict(r5=best([B(k, "r5_5") for k in keys], True), rte=best([B(k, "rte") for k in keys], False),
               rre=best([B(k, "rre") for k in keys], False), fps=best([B(k, "fps") for k in keys], True), g=best([G(k) for k in keys], True),
               p5=best([P(k, "s2", "r5_5") for k in keys], True), prte=best([P(k, "s2", "rte") for k in keys], False),
@@ -128,18 +131,18 @@ def render(barbados=None, glomap=None, pamir_rows=None, pamir_ref=None, videos=P
                                    cell(P(k, "s2", "rre"), "%.2f", WP[2], P(k, "s2", "rre") == hb["prre"])))
         L.append(s)
     cols = [v.replace("video", "v") for v in videos] if has_b else []
-    if has_p:
+    if has_p and np1 > 0:
         cols.append("Pamir s1")
     if cols:
         L.append("-" * W)
         L.append(" " + "%-34s" % "5/5 recall per scene" + " | " + " ".join(x.rjust(8) + " " for x in cols))
         for k in keys:
             vals = [btab[k]["per"].get(v, {}).get("r5_5") if k in btab else None for v in videos] if has_b else []
-            if has_p:
+            if has_p and np1 > 0:
                 vals.append(P(k, "s1", "r5_5"))
             L.append(" " + label(k) + " | " + " ".join(cell(x, "%.1f", 9) for x in vals))
     L.append("-" * W)
-    notes = ["* best in column, fail = queries without a pose (counted as misses), FPS = 1 / mean seconds per query on this device."]
+    notes = ["* best in column, fail = queries without a pose (counted as misses), - = no score, or the median falls on a query without a pose, FPS = 1 / mean seconds per query on this device."]
     if has_b:
         notes.append("Barbados: GS-CPE split of videos %s, reference moved into each map by a similarity on the 10 nearest map frames." % " ".join(
             v.replace("video", "") for v in videos))
@@ -158,7 +161,7 @@ def render(barbados=None, glomap=None, pamir_rows=None, pamir_ref=None, videos=P
     if has_g:
         notes.append("GLOMAP: the same estimates against the SIFT reference (tools/rescore.py), the %d queries it registers." % ng)
     if has_p:
-        notes.append("Pamir: session 1 is mapped, s2 = %d queries of session 2, s1 = %d held out frames of session 1, SIFT reference." % (np2, np1))
+        notes.append("Pamir: session 1 is mapped, s2 = %d queries of session 2%s, SIFT reference." % (np2, ", s1 = %d held out frames of session 1" % np1 if np1 else ""))
         if pamir_ref:
             notes.append("Pamir reference against held out map frames: " + ", ".join(
                 "%s %.1f %% / %.1f deg" % (NAME.get(m, m), t, r) for m, (t, r) in pamir_ref.items() if t is not None and r is not None) + ".")
