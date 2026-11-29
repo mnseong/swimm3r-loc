@@ -31,6 +31,9 @@ for name in ("frames.txt", "split.json", "all.txt", "mapping_seconds", "mapping_
     p = os.path.join(src, name)
     if os.path.isfile(p):
         keep.append(p)
+phd = os.path.join(src, "posthoc")
+if os.path.isdir(phd):
+    keep += [os.path.join(phd, x) for x in sorted(os.listdir(phd))]
 imd = os.path.join(src, "images")
 if os.path.isdir(imd):
     keep += [os.path.join(imd, x) for x in sorted(os.listdir(imd))]

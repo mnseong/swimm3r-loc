@@ -207,6 +207,11 @@ def parser():
                          "the surface colour is unknown between 0 and 1 and the depth is the one of the backbone, so the frame lies "
                          "between B_inf (1 - exp(-beta_B z)) and that plus exp(-beta_D z). A far pixel fixes B_inf, a near one says "
                          "nothing, no pixel is declared water. The B_inf of the head stays as a prior of weight --binf_prior")
+    ap.add_argument("--load_map", default=None,
+                    help="map_trained.npz of the post hoc training (Swimm3R-RSS tools/refine_gaussian_map.py) on this same Stage 1 map: its Gaussians "
+                         "replace the feed forward ones (positions, sizes, rotations, opacities, in air colours, the Gaussian shape of the map)")
+    ap.add_argument("--load_field", default=None,
+                    help="medium_field_trained.pt of that post hoc training: replaces the medium field fitted at map time (no veil fit then)")
     ap.add_argument("--binf_prior", type=float, default=0.06,
                     help="--binf_veil: weight of the squared difference to the B_inf of the head against the squared excess of the frame")
     ap.add_argument("--time_fill", action="store_true",
@@ -625,6 +630,17 @@ def main():
             g = pixel_map(pr)
             if phys is None:
                 g["beta"] = torch.full((g["n_out"],), 4.0, device=dev)
+    if args.load_map:
+        mz_ = np.load(args.load_map)
+        t32_ = lambda k: torch.from_numpy(mz_[k].astype(np.float32)).to(dev)
+        xyz_ = t32_("xyz")
+        g = dict(xyz=xyz_, means=xyz_ * unit, scales=t32_("scales") * unit, quat=F.normalize(t32_("quat"), dim=-1), opacity=t32_("opacity").reshape(-1),
+                 J=t32_("color_clean") / 255.0, unit=unit, n_in=int(xyz_.shape[0]), n_out=int(xyz_.shape[0]),
+                 beta=torch.full((int(xyz_.shape[0]),), 4.0, device=dev))
+        g["raw"] = g["J"]
+        g_far = None
+        print(f"[map] post hoc map {args.load_map}: {g['n_out'] / 1e6:.2f}M Gaussians replace the feed forward ones, opacity mean "
+              f"{float(g['opacity'].mean()):.3f}", flush=True)
     sync()
     t_map = time.time() - t0
     print(f"[map] confidence > {args.min_conf_thr}: {n_in / 1e6:.2f}M of {n * h * w / 1e6:.2f}M pixels", flush=True)
@@ -663,7 +679,7 @@ def main():
             sync()
             tfit = time.time()
             obs_w, veil_info = None, None
-            if "field" in want and args.binf_veil:
+            if "field" in want and args.binf_veil and not args.load_field:
                 from training.physics_splat import veil_terms
                 al_, jp_, zs_ = [], [], []
                 with torch.no_grad():
@@ -700,7 +716,11 @@ def main():
                       f"{veil_info['depth_empty_over_covered']:.2f} times the depth of the covered pixels (median), veil share 1 - exp(-beta_B z) there "
                       f"{veil_info['veil_empty']:.3f} (above 0.5 on {veil_info['veil_empty_above_half']:.2f} of them, no depth on "
                       f"{veil_info['empty_without_depth']:.2f}), on the covered pixels {veil_info['veil_covered']:.3f}", flush=True)
-            if "field" in want:
+            if "field" in want and args.load_field:
+                from model.medium_field import MediumField
+                field = MediumField.from_state(torch.load(args.load_field, map_location="cpu", weights_only=False)).to(dev).eval()
+                print(f"[medium field] post hoc field {args.load_field} replaces the field fitted at map time", flush=True)
+            elif "field" in want:
                 field = (fit_medium_field(med, c2w, intr, h, w, iters=args.medium_iters) if obs_w is None else
                          fit_medium_field(med, c2w, intr, h, w, iters=args.medium_iters, step=8, obs=obs_w, prior=args.binf_prior))
                 sync()
