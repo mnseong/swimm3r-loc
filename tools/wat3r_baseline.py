@@ -193,25 +193,145 @@ def build_map(args, scene, O, refs):
               O / "ws", len(pts), args.conf_pct), flush=True)
 
 
+def align(pred, mp):
+    import loc_geom as G
+    fit = G.fit_poses(pred[1:], mp)
+    if fit is None:
+        return None, 0
+    s, R, t = fit
+    moved = np.stack([G.move_pose(s, R, t, p) for p in pred[1:]])
+    err = np.linalg.norm(moved[:, :3, 3] - mp[:, :3, 3], axis=1)
+    keep = err <= max(2.0 * float(np.median(err)), 1e-12)
+    if 3 <= int(keep.sum()) < len(keep):
+        fit = G.fit_poses(pred[1:][keep], mp[keep])
+        if fit is not None:
+            s, R, t = fit
+    return G.move_pose(s, R, t, pred[0]), int(keep.sum())
+
+
+def localize(args, scene, O, refs, queries):
+    import torch
+    work = O / "wat3r"
+    if not (work / "map.npz").exists():
+        raise SystemExit("no Wat3R map at %s, run --stage map on sia and fetch it with fetch_maps.sh" % work)
+    X = np.load(work / "map.npz")
+    info = json.load(open(work / "map_info.json"))
+    mnames = [str(x) for x in X["names"]]
+    if mnames != list(refs):
+        raise SystemExit("the map frames of the Wat3R map differ from the split of this scene")
+    mposes = np.asarray(X["c2w"], dtype=np.float64)
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = load_model(dev)
+    images = scene / "images"
+    mimg = preprocess([images / r for r in mnames])
+    gd = torch.from_numpy(describe(model, mimg, dev)).to(dev)
+    k = min(args.retrieval, len(mnames))
+    forward(model, torch.cat([mimg[:1], mimg[:k]]), dev, need_depth=False)
+    describe(model, mimg[:1], dev)
+    sync()
+    est, secs, used = {}, {}, []
+    for q in queries:
+        sync()
+        t0 = time.perf_counter()
+        qi = preprocess([images / q])
+        top = torch.topk(gd @ torch.from_numpy(describe(model, qi, dev)[0]).to(dev), k).indices.tolist()
+        out = forward(model, torch.cat([qi, mimg[top]]), dev, need_depth=False)
+        pose, n_used = align(out["c2w"], mposes[top])
+        sync()
+        secs[q] = time.perf_counter() - t0
+        if pose is not None:
+            est[q] = pose
+            used.append(n_used)
+    dname = torch.cuda.get_device_name(dev) if dev.type == "cuda" else "cpu"
+    peak = float(torch.cuda.max_memory_allocated(dev) / 2 ** 30) if dev.type == "cuda" else 0.0
+    print("[wat3r] localized %d of %d queries on %s | batch 1: Wat3R descriptor of the query, retrieval of %d map frames, one Wat3R pass over the "
+          "query and them, similarity of their predicted poses onto the map (%.1f frames kept on average) | %.3f s per query, p95 %.3f s, peak %.1f GiB" % (
+              len(est), len(queries), dname, k, float(np.mean(used)) if used else 0.0, float(np.mean(list(secs.values()))),
+              float(np.percentile(list(secs.values()), 95)), peak), flush=True)
+    meta = dict(frames=info["frames"], seconds=info["seconds"], host=info["host"], device_map=info.get("device"), weights=info.get("weights"))
+    extra = dict(stage="loc", device=dname, peak_gib=peak, retrieval=k,
+                 timing="batch 1, model loaded and warmed up before the clock, map frames preprocessed and described in memory")
+    return est, secs, mnames, mposes, meta, extra
+
+
+def score(args, scene, O, v, queries, mnames, mposes, est, secs, map_meta, extra, label):
+    import loc_geom as G
+    ref = str(args.ref or scene / "ref.json")
+    rn, rp = G.read_poses(ref)
+    got = G.transfer_poses(rn, rp, mnames, mposes, queries)
+    if got is None:
+        raise SystemExit("the reference shares fewer than 3 frames with the Wat3R map")
+    _, fit = got
+    meta_p = ref[:-5] + "_meta.json" if ref.endswith(".json") else ref
+    dref = float(json.load(open(meta_p))["depth_median"])
+    den = float(fit["scale"]) * dref
+    lg = G.transfer_poses_local(rn, rp, mnames, mposes, queries, args.ref_local)
+    lv = G.validate_transfer_local(rn, rp, mnames, mposes, args.ref_local)
+    if lg is None or lv is None:
+        raise SystemExit("fewer than %d map frames in common with the reference" % (args.ref_local + 1))
+    ref_q, lf = lg
+    ht, hr = 100.0 * np.asarray(lv["et"]) / den, np.asarray(lv["er"])
+    rows = []
+    for q in queries:
+        sec = float(secs.get(q, 0.0))
+        if q in est and q in ref_q:
+            dt, dr = G.motion(est[q], ref_q[q])
+            rows.append(dict(t=100.0 * dt / den, r=dr, ok=True, sec=sec, pose=np.asarray(est[q]).tolist()))
+        else:
+            rows.append(dict(t=float("inf"), r=180.0, ok=False, sec=sec, pose=None))
+    t = np.array([r["t"] for r in rows])
+    a = np.array([r["r"] for r in rows])
+    fit_out = dict(n=fit["n"], scale=float(fit["scale"]), depth_ref=dref, depth_common=den,
+                   holdout=dict(local=args.ref_local, n=len(lv["et"]), t_med=float(np.median(ht)), t_p95=float(np.percentile(ht, 95)), t_max=float(ht.max()),
+                                r_med=float(np.median(hr)), r_p95=float(np.percentile(hr, 95)), r_max=float(hr.max())),
+                   local=dict(k=args.ref_local, queries=len(ref_q), fallback=len(lf["fallback"])))
+    sp = O / "loc" / "scores.json"
+    old = json.load(open(sp)).get("gscpe") if sp.exists() else None
+    per = dict(old.get("per_query") or {}) if old and old.get("names") == list(queries) else {}
+    per[label] = rows
+    res = dict(names=list(queries), frames=len(queries), skipped=0, depth_units=den, fit=fit_out, per_query=per, map=map_meta,
+               reference=os.path.basename(ref)[:-5], **extra)
+    json.dump({"gscpe": res}, open(sp, "w"), indent=1)
+    print("[wat3r] %s %s: reference check on held out map frames %.2f %% / %.2f deg (median) | queries within (10 %%, 5 deg) %.1f, (5 %%, 5 deg) %.1f, "
+          "(2 %%, 2 deg) %.1f | median %.2f %% / %.2f deg | %.2f s per query | %s" % (
+              v, label, fit_out["holdout"]["t_med"], fit_out["holdout"]["r_med"], 100 * np.mean((t <= 10) & (a <= 5)), 100 * np.mean((t <= 5) & (a <= 5)),
+              100 * np.mean((t <= 2) & (a <= 2)), np.median(t), np.median(a), float(np.mean([r["sec"] for r in rows])), sp), flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scene", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--stage", default="map", choices=("map",))
+    ap.add_argument("--stage", default="map", choices=("map", "loc"))
     ap.add_argument("--hold", type=int, default=12)
     ap.add_argument("--block", type=int, default=3)
     ap.add_argument("--conf_pct", type=float, default=50.0)
     ap.add_argument("--max_points", type=int, default=300000)
+    ap.add_argument("--retrieval", type=int, default=10)
+    ap.add_argument("--ref", default=None, help="reference poses (default SCENE/ref.json)")
+    ap.add_argument("--ref_local", type=int, default=10)
+    ap.add_argument("--fixed_split", action="store_true", help="map frames from SCENE/train_files.txt, queries the test_files of SCENE/split.json (run_pamir.sh)")
     args = ap.parse_args()
     scene = Path(args.scene).resolve()
     v = scene.name
     tag = "" if v == "video1" else "_" + v
-    O = Path(args.out).resolve() / ("wat3r%s_hold%db%dw5_moved" % (tag, args.hold, args.block))
-    (O / "loc").mkdir(parents=True, exist_ok=True)
     names = sorted(x for x in os.listdir(scene / "images") if x.lower().endswith((".jpg", ".jpeg", ".png")))
-    refs, queries = split(names, args.hold, args.block)
+    if args.fixed_split:
+        O = Path(args.out).resolve() / ("wat3r_%s_fixed_moved" % v)
+        refs = [l.strip() for l in open(scene / "train_files.txt") if l.strip()]
+        queries = sorted(json.load(open(scene / "split.json"))["test_files"])
+        if not set(refs) <= set(names) or not set(queries) <= set(names) or set(refs) & set(queries):
+            raise SystemExit("train_files.txt and the test_files of split.json must be disjoint frames of %s/images" % scene)
+    else:
+        O = Path(args.out).resolve() / ("wat3r%s_hold%db%dw5_moved" % (tag, args.hold, args.block))
+        refs, queries = split(names, args.hold, args.block)
+    (O / "loc").mkdir(parents=True, exist_ok=True)
     print("[wat3r] %s: %d frames, %d map frames, %d queries, stage %s" % (v, len(names), len(refs), len(queries), args.stage), flush=True)
-    build_map(args, scene, O, refs)
+    if args.stage == "map":
+        build_map(args, scene, O, refs)
+        return
+    est, secs, mnames, mposes, meta, extra = localize(args, scene, O, refs, queries)
+    score(args, scene, O, v, queries, mnames, mposes, est, secs, meta, extra, "wat3r: retrieval, Wat3R relative pose")
 
 
 if __name__ == "__main__":

@@ -39,6 +39,12 @@ def map_poses(model, tag):
             return None
         z = np.load(p)
         return [str(x) for x in z["names"]], np.asarray(z["c2w"], dtype=np.float64)
+    if model == "wat3r":
+        p = os.path.join(OUT, "wat3r%s_hold12b3w5_moved" % tag, "wat3r", "map.npz")
+        if not os.path.exists(p):
+            return None
+        z = np.load(p)
+        return [str(x) for x in z["names"]], np.asarray(z["c2w"], dtype=np.float64)
     p = os.path.join(OUT, "map_%s%s_hold12b3w5" % ({"v20sia": "v20post"}.get(model, model), tag), "scene.pkl")
     if not os.path.exists(p):
         return None
