@@ -29,8 +29,8 @@ MM="$M"
 TAG="${TAG:+_$TAG}"
 SCENE="${SCENE:-data/video1}"
 SCENE="${SCENE%/}"
-CONF="${CONF:-0.5}"
-APX="${APX:-6}"
+CONF="${CONF:-1.5}"
+APX="${APX:-5}"
 LOC=(--anchor_px "$APX" --min_conf_thr "$CONF" --fps 5 --medium_raster s2 --binf_veil)
 [ "$M" = v20 ] && LOC+=(--light_eval veil)
 case "$M" in
