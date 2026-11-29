@@ -30,7 +30,7 @@ def main():
     ap.add_argument("--model", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--min_conf_thr", type=float, default=1.5)
-    ap.add_argument("--max_points", type=int, default=300000)
+    ap.add_argument("--max_points", type=int, default=2000000)
     args = ap.parse_args()
     import torch
     from PIL import Image
@@ -74,7 +74,8 @@ def main():
     if len(P) > args.max_points:
         sel = np.sort(np.random.default_rng(0).choice(len(P), args.max_points, replace=False))
         P, C = P[sel], C[sel]
-    write_colmap(O / "ws", names, scene / "images", c2w, K, hw_img, P, C)
+    alln = sorted(x for x in os.listdir(scene / "images") if x.lower().endswith((".jpg", ".jpeg", ".png")))
+    write_colmap(O / "ws", names, scene / "images", c2w, K, hw_img, P, C, all_names=alln)
     json.dump(dict(map=os.path.abspath(args.map), frames=len(names), points=int(len(P)), points_above_filter=int(n_all), min_conf_thr=args.min_conf_thr,
                    hw_proc=[hp, wp], hw_img=list(hw_img)), open(O / "ws" / "source.json", "w"), indent=1)
     print("[ws] %s %s: %d map frames, %d of %d points above confidence %g, WaterSplatting input %s" % (

@@ -120,12 +120,15 @@ def qvec_of(R):
     return q if q[0] >= 0 else -q
 
 
-def write_colmap(ws, names, src_images, c2w, K_img, hw_img, pts, cols):
+def write_colmap(ws, names, src_images, c2w, K_img, hw_img, pts, cols, all_names=None):
     sp = ws / "sparse" / "0"
     sp.mkdir(parents=True, exist_ok=True)
     im = ws / "images"
     im.mkdir(parents=True, exist_ok=True)
-    for n in names:
+    all_names = sorted(all_names or names)
+    json.dump(dict(split_mode="localization split, map frames train, queries test", train_files=sorted(names),
+                   test_files=[x for x in all_names if x not in set(names)], all_files=all_names), open(ws / "split.json", "w"), indent=1)
+    for n in all_names:
         dst = im / n
         if dst.is_symlink() or dst.exists():
             dst.unlink()
@@ -150,7 +153,7 @@ def write_colmap(ws, names, src_images, c2w, K_img, hw_img, pts, cols):
             f.write("%d %.6f %.6f %.6f %d %d %d 0.0\n" % (j + 1, pts[j, 0], pts[j, 1], pts[j, 2], cols[j, 0], cols[j, 1], cols[j, 2]))
 
 
-def build_map(args, scene, O, refs):
+def build_map(args, scene, O, refs, queries):
     import torch
     from PIL import Image
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -180,7 +183,7 @@ def build_map(args, scene, O, refs):
     if len(pts) > args.max_points:
         sel = np.sort(rng.choice(len(pts), args.max_points, replace=False))
         pts, rgb = pts[sel], rgb[sel]
-    write_colmap(O / "ws", refs, images, m["c2w"], K_img, hw_img, pts, rgb)
+    write_colmap(O / "ws", refs, images, m["c2w"], K_img, hw_img, pts, rgb, all_names=list(refs) + list(queries))
     ctr = m["c2w"][:, :3, 3]
     info = dict(frames=len(refs), refs=list(refs), seconds=t_map, host=socket.gethostname(), device=torch.cuda.get_device_name(dev) if dev.type == "cuda" else "cpu",
                 peak_gib=peak, hw_proc=list(hw_proc), hw_img=list(hw_img), weights=os.environ.get("WAT3R_WEIGHTS", "lsxi77777/Wat3R"),
@@ -306,7 +309,7 @@ def main():
     ap.add_argument("--hold", type=int, default=12)
     ap.add_argument("--block", type=int, default=3)
     ap.add_argument("--conf_pct", type=float, default=50.0)
-    ap.add_argument("--max_points", type=int, default=300000)
+    ap.add_argument("--max_points", type=int, default=2000000)
     ap.add_argument("--retrieval", type=int, default=10)
     ap.add_argument("--ref", default=None, help="reference poses (default SCENE/ref.json)")
     ap.add_argument("--ref_local", type=int, default=10)
@@ -328,7 +331,7 @@ def main():
     (O / "loc").mkdir(parents=True, exist_ok=True)
     print("[wat3r] %s: %d frames, %d map frames, %d queries, stage %s" % (v, len(names), len(refs), len(queries), args.stage), flush=True)
     if args.stage == "map":
-        build_map(args, scene, O, refs)
+        build_map(args, scene, O, refs, queries)
         return
     est, secs, mnames, mposes, meta, extra = localize(args, scene, O, refs, queries)
     score(args, scene, O, v, queries, mnames, mposes, est, secs, meta, extra, "wat3r: retrieval, Wat3R relative pose")
