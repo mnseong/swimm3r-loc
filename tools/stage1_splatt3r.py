@@ -222,6 +222,8 @@ def parser():
     ap.add_argument("--load_map", default=None,
                     help="map_trained.npz of the post hoc training (Swimm3R-RSS tools/refine_gaussian_map.py) on this same Stage 1 map: its Gaussians "
                          "replace the feed forward ones (positions, sizes, rotations, opacities, in air colours, the Gaussian shape of the map)")
+    ap.add_argument("--ws_medium", default=None,
+                    help="direction table of a WaterSplatting medium (tools/ws_convert.py, posthoc/ws_medium.npz): the underwater render takes its colour, backscatter and attenuation per pixel direction through the s2 rasteriser, with no physics head")
     ap.add_argument("--load_field", default=None,
                     help="medium_field_trained.pt of that post hoc training: replaces the medium field fitted at map time (no veil fit then)")
     ap.add_argument("--binf_prior", type=float, default=0.06,
@@ -826,6 +828,25 @@ def main():
     tag = {m: ("" if m == modes[0] else " " + m) for m in ("nearest", "field", "views")}
     print(f"[medium] held out views use {modes[0]}" + (f", also scored with {', '.join(modes[1:])}" if len(modes) > 1 else ""), flush=True)
 
+    ws_tab = None
+    if args.ws_medium:
+        wz_ = np.load(args.ws_medium)
+        ws_tab = torch.from_numpy(np.concatenate([wz_["rgb"], wz_["bs"], wz_["attn"]], -1)).float().permute(2, 0, 1)[None].to(dev)
+        print(f"[medium] WaterSplatting medium table {args.ws_medium}: {ws_tab.shape[2]}x{ws_tab.shape[3]} directions, colour mean "
+              f"{[round(float(x), 3) for x in ws_tab[0, :3].mean((1, 2))]}, backscatter {[round(float(x), 4) for x in ws_tab[0, 3:6].mean((1, 2))]}, "
+              f"attenuation {[round(float(x), 4) for x in ws_tab[0, 6:].mean((1, 2))]} per Stage 1 unit", flush=True)
+
+    def ws_maps(pose, f, c, hw):
+        hh, ww = hw
+        v_, u_ = torch.meshgrid(torch.arange(hh, device=dev, dtype=torch.float32) + 0.5, torch.arange(ww, device=dev, dtype=torch.float32) + 0.5, indexing="ij")
+        d_ = torch.stack([(u_ - c[0]) / f, (v_ - c[1]) / f, torch.ones_like(u_)], -1)
+        d_ = F.normalize(d_ @ pose[:3, :3].float().T, dim=-1)
+        el_ = torch.asin(d_[..., 1].clamp(-1.0, 1.0))
+        az_ = torch.atan2(d_[..., 0], d_[..., 2])
+        grid_ = torch.stack([az_ / np.pi, el_ / (np.pi / 2)], -1)[None]
+        s_ = torch.nn.functional.grid_sample(ws_tab, grid_, mode="bilinear", padding_mode="border", align_corners=False)[0].permute(1, 2, 0)
+        return s_[..., :3].contiguous(), s_[..., 3:6].contiguous(), s_[..., 6:].contiguous()
+
     def medium_for(mode, num, pose, f=focal, c=pp):
         if phys is None:
             return {}
@@ -898,6 +919,17 @@ def main():
         if which == "restored":
             im_, d_, a_ = rv(gg, gg["J"], cu, f, hw[0], hw[1], torch.zeros(3, device=dev), c)
             return (im_, a_.reshape(hw[0], hw[1]), zmap(d_, a_, hw)) if depth else im_
+        if ws_tab is not None:
+            with torch.no_grad():
+                dry_, dacc, a0 = rv(gg, gg["J"], cu, f, hw[0], hw[1], torch.zeros(3, device=dev), c)
+                m_rgb, m_bs, m_attn = ws_maps(pose, f, c, hw)
+            img, _, _ = MR.render_medium_view(gg["means"], gg["opacity"], gg["scales"], gg["quat"], gg["J"], gg["beta"], cu, f, hw[0], hw[1],
+                                              c, m_rgb, m_bs / float(unit), m_attn / float(unit), scale_factor=K_BETA4, eps2d=EPS2D_BETA4)
+            if depth:
+                return (img, a0.reshape(hw[0], hw[1]), zmap(dacc, a0, hw), dry_) if dry else (img, a0.reshape(hw[0], hw[1]), zmap(dacc, a0, hw))
+            if obj:
+                return img, a0.reshape(hw[0], hw[1]), dacc
+            return (img, a0.reshape(hw[0], hw[1])) if alpha else img
         if phys is None:
             im_, d_, a_ = rv(gg, gg["J"], cu, f, hw[0], hw[1], torch.zeros(3, device=dev), c)
             if depth:

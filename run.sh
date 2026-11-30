@@ -9,13 +9,13 @@ case "$M" in
   v18e10) W0=ckpt/joint_s3r_v18e10/weights; H0=ckpt/head_s3r_v18e10/final_splatt3r.pth; E0=0009 ;;
   v20|v20post|v20sia) W0=ckpt/joint_s3r_v20/weights; H0=ckpt/head_s3r_v20/final_splatt3r.pth; E0=0019 ;;
   v27|v27post) W0=ckpt/joint_s3r_v27/weights; H0=ckpt/head_s3r_v27/final_splatt3r.pth; E0=0019 ;;
-  splatt3r|splatt3r_v20map) W0=""; H0=""; E0="" ;;
+  splatt3r|splatt3r_v20map|s3rws) W0=""; H0=""; E0="" ;;
   splatt3r_ft) W0=ckpt/joint_splatt3r_ft/weights; H0=ckpt/head_splatt3r_ft/final_splatt3r.pth; E0=0019 ;;
   v13c) W0=ckpt/joint_s3r_v12/weights; H0=ckpt/head_s3r_v13c/final_splatt3r.pth; E0=0019 ;;
   *) W0=""; H0=""; E0=0019 ;;
 esac
 W="${WEIGHTS:-$W0}"
-if [ "$M" = splatt3r ] || [ "$M" = splatt3r_v20map ]; then
+if [ "$M" = splatt3r ] || [ "$M" = splatt3r_v20map ] || [ "$M" = s3rws ]; then
   LORA=""; PHYS=""
 elif [ "$M" = splatt3r_ft ]; then
   LORA="${LORA:-$W/${E0}_lora.pth}"; PHYS=""
@@ -27,7 +27,7 @@ H="${HEAD:-$H0}"
 TAG0="${TAG:-}"
 MM="$M"
 [ "$M" = splatt3r_v20map ] && MM=v20
-case "$M" in v20post|v20sia) MM=v20post ;; v27post) MM=v27post ;; esac
+case "$M" in v20post|v20sia) MM=v20post ;; v27post) MM=v27post ;; s3rws) MM=s3rws ;; esac
 TAG="${TAG:+_$TAG}"
 SCENE="${SCENE:-data/video1}"
 SCENE="${SCENE%/}"
@@ -36,7 +36,7 @@ APX="${APX:-5}"
 LOC=(--anchor_px "$APX" --min_conf_thr "$CONF" --fps 5 --medium_raster s2 --binf_veil)
 case "$M" in v20|v20post|v20sia|v27|v27post) LOC+=(--light_eval veil) ;; esac
 case "$M" in
-  v17|v18e10|v20|v20post|v20sia|v27|v27post|v13c|splatt3r|splatt3r_ft|splatt3r_v20map) ;;
+  v17|v18e10|v20|v20post|v20sia|v27|v27post|v13c|splatt3r|splatt3r_ft|splatt3r_v20map|s3rws) ;;
   *) echo "usage: [TAG=name LORA=path PHYS=path HEAD=path EVERY=n HOLD=n REF=poses SCENE=folder FIXED_SPLIT=1] run.sh [v27|v20|splatt3r|splatt3r_ft] [out_dir] [benchmark options, --proto for the localization protocol, --gscpe for the GS-CPE protocol]"; echo "EVERY=1 maps all frames as the reference, EVERY=4 maps every 4th of all frames and localizes the others"; echo "HOLD=12 BLOCK=3 holds out three consecutive frames in the middle of every 12 as queries (HOLD=4 every 4th frame). HOLD_MAP=register (default): Stage 1 maps the other frames alone and every query is registered into that fixed map for its reference pose; moved: the reference comes from another reconstruction of all frames (REF, or the mapping of all frames) through a similarity; same: one reconstruction of all frames, the queries left out of the Gaussian map only"; echo "SCENE=data/sealoc_s1 (default data/video1) takes the images and splits of another scene folder, its name is added to the output folders. FIXED_SPLIT=1 maps the train_files.txt of the scene and localizes the test_files of its split.json, the reference REF of all frames is moved into the map through a similarity on the map frames (HOLD_MAP=moved)"; exit 1 ;;
 esac
 if [ "$(cd "$SCENE" 2>/dev/null && pwd -P)" != "$(cd "$D/data/video1" 2>/dev/null && pwd -P)" ]; then
@@ -158,7 +158,7 @@ else
   awk -v s="$STRIDE" '{a[NR]=$0} END{for(i=1;i<=NR;i+=s) print a[i]; if ((NR-1)%s!=0) print a[NR]}' "$SCENE/train_files.txt" > "$MP/frames.txt"
   echo "mapping frames: $(wc -l < "$MP/frames.txt") of $(wc -l < "$SCENE/train_files.txt") (every ${STRIDE}), pair window $WIN"
 fi
-if [ "$M" = splatt3r ] || [ "$M" = splatt3r_v20map ]; then
+if [ "$M" = splatt3r ] || [ "$M" = splatt3r_v20map ] || [ "$M" = s3rws ]; then
   SH="${SPLATT3R_HEAD:-ckpt/splatt3r/gaussian_head.pth}"
   [ -f "$SH" ] || { echo "missing $SH"; exit 1; }
   MAPARGS=(--pure_mast3r)
@@ -181,6 +181,11 @@ else
   HEADARGS=(--lora "$LORA" --physics "$PHYS" --head "$H")
 fi
 case "$M" in
+  s3rws)
+    [ -f "$MP/mapping_seconds" ] || { echo "no map made on sia at $MP: bash fetch_maps.sh \"$(dirname "$MP")__$(basename "$MP")\""; exit 1; }
+    [ -f "$MP/posthoc/map_trained.npz" ] && [ -f "$MP/posthoc/ws_medium.npz" ] || { echo "no WaterSplatting map in $MP/posthoc"; exit 1; }
+    LOC+=(--load_map "$MP/posthoc/map_trained.npz" --ws_medium "$MP/posthoc/ws_medium.npz")
+    echo "model: Splatt3R-Public + WaterSplatting of sia (Gaussians and direction medium of the per scene WaterSplatting run on the public Splatt3R Stage 1 map, $(cat "$MP/posthoc/source.txt" 2>/dev/null)), localized here" ;;
   v20post|v20sia|v27post)
     [ -f "$MP/mapping_seconds" ] || { echo "no map made on sia at $MP: bash fetch_maps.sh \"$(dirname "$MP")__$(basename "$MP")\""; exit 1; }
     if [ "$M" = v20post ] || [ "$M" = v27post ]; then
@@ -202,6 +207,6 @@ fi
 if [ "${MAP_ONLY:-0}" = 1 ]; then echo "mapping only: $MP ($(cat "$MP/mapping_seconds") s on $(cat "$MP/mapping_host" 2>/dev/null || echo this device))"; exit 0; fi
 if [ "$EVERY" = 1 ]; then echo "mapping of all frames done in $(cat "$MP/mapping_seconds") s, the reference of the EVERY=N runs: $MP"; exit 0; fi
 MED=(--medium field)
-if [ "$M" = splatt3r ] || [ "$M" = splatt3r_ft ] || [ "$M" = splatt3r_v20map ]; then MED=(); fi
+if [ "$M" = splatt3r ] || [ "$M" = splatt3r_ft ] || [ "$M" = splatt3r_v20map ] || [ "$M" = s3rws ]; then MED=(); fi
 python tools/stage1_splatt3r.py --scene_dir "$MP" --data_dir "$SCENE" "${HEADARGS[@]}" "${LOC[@]}" ${MED[@]+"${MED[@]}"} --out_dir "$O/loc" --bench \
   --bench_mapping_seconds "$(cat "$MP/mapping_seconds")" ${EXTRA[@]+"${EXTRA[@]}"} "${@:3}"
