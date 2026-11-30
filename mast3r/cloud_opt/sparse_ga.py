@@ -1039,11 +1039,14 @@ def sparse_scene_optimizer(
             pts3d=[p.detach() for p in pts3d],
         )
 
+    delay_focal = os.environ.get("GA_DELAY_FOCAL", "0") == "1"
+    if delay_focal:
+        print("[sparse_ga] GA_DELAY_FOCAL=1: the focal stays at its initial value in the coarse 3D phase and is released in the 2D refinement", flush=True)
     # at start, don't optimize 3d points
     for i, img in enumerate(imgs):
         trainable = not (init[img].get("freeze"))
         pps[i].requires_grad_(False)
-        log_focals[i].requires_grad_(True)
+        log_focals[i].requires_grad_(not delay_focal)
         quats[i].requires_grad_(trainable)
         trans[i].requires_grad_(trainable)
         log_sizes[i].requires_grad_(trainable)
@@ -1057,6 +1060,9 @@ def sparse_scene_optimizer(
         focal_reg_w=focal_reg_w,
         focal_targets=focal_targets,
     )
+
+    if shared_intrinsics:
+        print("Coarse focal (shared) = ", to_numpy(make_K_cam_depth(log_focals, pps, None, None, None, None)[0, 0, 0]).round(2), flush=True)
 
     res_fine = None
     if niter2:
