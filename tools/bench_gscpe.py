@@ -22,8 +22,8 @@ W = 138
 def summary(rows, warm, depth_m=None):
     if not rows:
         return None
-    t = np.array([r["ev"]["t"] for r in rows], dtype=np.float64)
-    a = np.array([r["ev"]["r"] for r in rows], dtype=np.float64)
+    t = np.array([r["ev"]["t"] if r.get("ok", True) else np.inf for r in rows], dtype=np.float64)
+    a = np.array([r["ev"]["r"] if r.get("ok", True) else 180.0 for r in rows], dtype=np.float64)
     px = np.array([r["ev"]["px"] for r in rows], dtype=np.float64)
     out = dict(n=len(rows), t=float(np.median(t)), r=float(np.median(a)), px=float(np.nanmedian(px)) if np.isfinite(px).any() else None,
                acc=[float(100.0 * np.mean((t <= x) & (a <= y))) for x, y in THRESHOLDS], fails=int(sum(1 for r in rows if not r.get("ok", True))))
@@ -53,6 +53,7 @@ def run(ctx):
     map_nums = [int(x) for x in ctx["map_nums"]]
     rf = ctx.get("ref_fit") or {}
     scale = float(rf["depth_common"]) if rf.get("depth_common") else float(np.median(loc.depths))
+    stop_scale = float(np.median(loc.depths))
     print("[gscpe] queries: %d held out, %d with a reference pose, %d left out for lack of one | translation in percent of %s %.4f map units" % (
         len(ctx["tests"]), len(tests), len(ctx["tests"]) - len(tests),
         "the reference depth moved into this map (one denominator for every method)" if rf.get("depth_common") else "the median depth of this map", scale), flush=True)
@@ -201,7 +202,7 @@ def run(ctx):
             ok, matches, inliers, solver = True, int(len(p2d)), int(sol["inliers"]), sol["solver"]
             dt, dr = G.motion(T, sol["c2w"])
             T = np.asarray(sol["c2w"], dtype=np.float64)
-            if dt <= eps_t * scale and dr <= eps_r:
+            if dt <= eps_t * stop_scale and dr <= eps_r:
                 conv = True
                 break
         return dict(pose=T, ok=ok, iters=its, matches=matches, inliers=inliers, converged=conv, solver=solver, stages=sec,
@@ -237,7 +238,7 @@ def run(ctx):
             ok, matches, inliers, solver = True, int(len(p2d)), int(sol["inliers"]), sol["solver"]
             dt, dr = G.motion(T, sol["c2w"])
             T = np.asarray(sol["c2w"], dtype=np.float64)
-            if dt <= eps_t * scale and dr <= eps_r:
+            if dt <= eps_t * stop_scale and dr <= eps_r:
                 conv = True
                 break
         return dict(pose=T, ok=ok, iters=its, matches=matches, inliers=inliers, converged=conv, solver=solver, stages=sec,

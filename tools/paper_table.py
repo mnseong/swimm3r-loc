@@ -41,8 +41,8 @@ def errors(g, lab, idx=None):
         rows = [rows[i] for i in idx]
         if not rows:
             return None
-    t = np.array([r["t"] if r.get("pose") is not None or r.get("ok", True) else np.inf for r in rows], dtype=np.float64)
-    a = np.array([r["r"] if r.get("pose") is not None or r.get("ok", True) else 180.0 for r in rows], dtype=np.float64)
+    t = np.array([r["t"] if r.get("ok", True) and r.get("t") is not None else np.inf for r in rows], dtype=np.float64)
+    a = np.array([r["r"] if r.get("ok", True) and r.get("r") is not None else 180.0 for r in rows], dtype=np.float64)
     ok = np.array([bool(r.get("ok", True)) and np.isfinite(r["t"]) for r in rows])
     sec = np.array([r["sec"] if r.get("sec") is not None else np.nan for r in rows], dtype=np.float64)
     return t, a, ok, sec

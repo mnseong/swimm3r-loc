@@ -11,14 +11,15 @@ from bench_gscpe import KEY_ROWS, THRESHOLDS
 
 def errors(g, rows, names, against):
     if against == "local":
-        return np.array([r["t"] for r in rows], dtype=np.float64), np.array([r["r"] for r in rows], dtype=np.float64)
+        return (np.array([r["t"] if r.get("ok", True) else np.inf for r in rows], dtype=np.float64),
+                np.array([r["r"] if r.get("ok", True) else 180.0 for r in rows], dtype=np.float64))
     gp = ((g.get("fit") or {}).get("global_poses")) or {}
     den = float(g.get("depth_units") or 0.0)
     if not gp or den <= 0.0:
         return None
     t, a = [], []
     for r, n in zip(rows, names):
-        if r.get("pose") is None or n not in gp:
+        if r.get("pose") is None or not r.get("ok", True) or n not in gp:
             t.append(np.inf)
             a.append(180.0)
             continue
