@@ -41,6 +41,7 @@ import mast3r.utils.path_to_dust3r  # noqa: E402,F401
 import eval_gaussian_map as E  # noqa: E402
 from model.anchor_head import AnchorHead, ScaffoldHead, band_limit, build_anchors, describe, pixel_normals, slot_at_time  # noqa: E402
 from model.splatt3r_head import Splatt3RHead, load_splatt3r  # noqa: E402
+from model.disc_head import DiscHead, build_discs, dedup_views, describe_disc, head_chunks  # noqa: E402
 from training.gaussian_branch import NEAR_UNITS, quat_mul, render_view, render_view_beta, rotmat_to_quat, voxel_fuse  # noqa: E402
 from training.primitives4d import EPS2D_BETA4, K_BETA4, frame_gaps  # noqa: E402
 from training.physics_splat import background, beta_at, invert, load_physics, medium, underwater_colours, water_terms  # noqa: E402
@@ -215,6 +216,9 @@ def parser():
                          "the surface colour is unknown between 0 and 1 and the depth is the one of the backbone, so the frame lies "
                          "between B_inf (1 - exp(-beta_B z)) and that plus exp(-beta_D z). A far pixel fixes B_inf, a near one says "
                          "nothing, no pixel is declared water. The B_inf of the head stays as a prior of weight --binf_prior")
+    ap.add_argument("--disc_dedup", type=float, default=None,
+                    help="disc head maps: relative depth tolerance of the one view per surface point rule over all map frames "
+                         "(default: the value the head was trained with, 0 off)")
     ap.add_argument("--load_map", default=None,
                     help="map_trained.npz of the post hoc training (Swimm3R-RSS tools/refine_gaussian_map.py) on this same Stage 1 map: its Gaussians "
                          "replace the feed forward ones (positions, sizes, rotations, opacities, in air colours, the Gaussian shape of the map)")
@@ -409,32 +413,38 @@ def main():
             ap.error("this head was trained with the anchor head, its last 14 channel convolution never trained: give --anchor_px > 0")
         if "anchor" in ck:
             cfg = dict(ck["anchor_cfg"])
-            probe = {}
-            if cfg.get("scaffold"):
-                if args.no_parent:
-                    probe["parent_slot"] = False
-                if args.detail:
-                    probe.update(detail=int(args.detail[0]), detail_frac=float(args.detail[1]))
-                if args.beta_fixed is not None:
-                    probe["beta_fixed"] = float(args.beta_fixed)
-                if args.band is not None:
-                    probe["band"] = float(args.band)
-                if args.scale_cap is not None:
-                    probe["scale_cap"] = float(args.scale_cap)
-                cfg.update(probe)
-                anchor = ScaffoldHead(**cfg)
-                anchor.mode = "infer_soft" if args.scaffold_mode == "soft" else "infer"
+            if cfg.get("disc"):
+                anchor = DiscHead(**DiscHead.kwargs(cfg))
+                anchor.load_state_dict(ck["anchor"])
+                anchor = anchor.to(dev).eval()
+                src = f"{args.head} ({describe_disc(anchor)})"
             else:
-                anchor = AnchorHead(feat_dim=cfg["feat_dim"], width=cfg["width"], blocks=cfg["blocks"], opacity_bias=cfg["opacity_bias"])
-            miss = anchor.load_state_dict(ck["anchor"], strict=not probe)
-            if probe:
-                if [k for k in miss.missing_keys if not k.startswith("detail_")] or miss.unexpected_keys:
-                    ap.error(f"the head does not fit the probe {probe}: missing {miss.missing_keys[:6]}, unexpected {miss.unexpected_keys[:6]}")
-                print(f"[probe] {probe}" + (f", {len(miss.missing_keys)} detail tensors untrained" if miss.missing_keys else ""), flush=True)
-            anchor = anchor.to(dev).eval()
-            if args.anchor_px is None:
-                args.anchor_px = 8.0
-            src = f"{args.head} ({describe(anchor)}, trained on edges {ck.get('anchor_px')}, map edge {args.anchor_px:g})"
+                probe = {}
+                if cfg.get("scaffold"):
+                    if args.no_parent:
+                        probe["parent_slot"] = False
+                    if args.detail:
+                        probe.update(detail=int(args.detail[0]), detail_frac=float(args.detail[1]))
+                    if args.beta_fixed is not None:
+                        probe["beta_fixed"] = float(args.beta_fixed)
+                    if args.band is not None:
+                        probe["band"] = float(args.band)
+                    if args.scale_cap is not None:
+                        probe["scale_cap"] = float(args.scale_cap)
+                    cfg.update(probe)
+                    anchor = ScaffoldHead(**cfg)
+                    anchor.mode = "infer_soft" if args.scaffold_mode == "soft" else "infer"
+                else:
+                    anchor = AnchorHead(feat_dim=cfg["feat_dim"], width=cfg["width"], blocks=cfg["blocks"], opacity_bias=cfg["opacity_bias"])
+                miss = anchor.load_state_dict(ck["anchor"], strict=not probe)
+                if probe:
+                    if [k for k in miss.missing_keys if not k.startswith("detail_")] or miss.unexpected_keys:
+                        ap.error(f"the head does not fit the probe {probe}: missing {miss.missing_keys[:6]}, unexpected {miss.unexpected_keys[:6]}")
+                    print(f"[probe] {probe}" + (f", {len(miss.missing_keys)} detail tensors untrained" if miss.missing_keys else ""), flush=True)
+                anchor = anchor.to(dev).eval()
+                if args.anchor_px is None:
+                    args.anchor_px = 8.0
+                src = f"{args.head} ({describe(anchor)}, trained on edges {ck.get('anchor_px')}, map edge {args.anchor_px:g})"
     elif args.splatt3r_ckpt:
         load_splatt3r(head, args.splatt3r_ckpt)
         src = args.splatt3r_ckpt + " (public Splatt3R head, not trained on our data)"
@@ -514,7 +524,60 @@ def main():
         g_far = None
         zs = depth[depth > 1e-4]
         unit = NEAR_UNITS / torch.quantile(zs[:: max(1, zs.numel() // 200000)], 0.01).clamp_min(1e-4)
-        if anchor is not None:
+        disc = anchor is not None and getattr(anchor, "disc", False)
+        if disc:
+            if args.far_layer or args.time_bucket > 0:
+                ap.error("--far_layer and --time_bucket are probes of the anchor heads, not of the disc head")
+            tf = torch.tensor([E.fnum(x) / args.fps for x in names], device=dev, dtype=torch.float32)
+            gap = float(frame_gaps(tf).median()) if n > 1 else 1.0
+            fl = intr[:, 0, 0]
+            cxy = torch.stack([intr[:, 0, 2] + 0.5, intr[:, 1, 2] + 0.5], dim=-1)
+            cam0 = torch.stack([(u[None] - cxy[:, 0, None, None]) / fl[:, None, None] * depth,
+                                (v[None] - cxy[:, 1, None, None]) / fl[:, None, None] * depth, depth], dim=-1)
+            xyz0 = torch.einsum("kij,khwj->khwi", c2w[:, :3, :3], cam0) + c2w[:, None, None, :3, 3]
+            del cam0
+            gvalid = torch.isfinite(xyz0).all(-1) & (depth > 1e-4)
+            kept0 = gvalid & (conf > args.min_conf_thr)
+            tol = float(anchor.cfg.get("dedup", 0.0) or 0.0) if args.disc_dedup is None else float(args.disc_dedup)
+            td0 = time.time()
+            drop = dedup_views(xyz0, depth, conf, kept0, c2w[:, :3, :3], c2w[:, :3, 3], fl, tol, pp=cxy) if tol > 0 else torch.zeros_like(kept0)
+            kept = kept0 & ~drop
+            nrm0 = pixel_normals(xyz0, depth)
+            fp0 = depth / fl[:, None, None]
+            Jp, rawp = J.permute(0, 2, 3, 1), imgs.permute(0, 2, 3, 1)
+            wtp = wt.permute(0, 2, 3, 1) if observed else None
+            fid = torch.arange(n, device=dev)[:, None, None].expand(n, h, w)
+
+            def disc_map(mask):
+                a_ = build_discs(xyz0, depth, mask, gvalid, c2w[:, :3, 3], c2w[:, :3, 0], nrm0, fp0, featpx, Jp, rawp, med=wtp,
+                                 times=tf if anchor.cfg.get("four_d") else None, s_min=float(anchor.cfg["s_min"]), s_max=float(anchor.cfg["s_max"]))
+                o_ = head_chunks(anchor, a_)
+                gm = dict(xyz=o_["means"], means=o_["means"] * unit, scales=o_["scales"] * unit, quat=o_["quat"], opacity=o_["opacity"],
+                          J=o_["J"], raw=o_["raw"], unit=unit, n_in=int(mask.sum()), n_out=o_["means"].shape[0], beta=o_["beta"], slot=o_["slot"])
+                if "gate" in o_:
+                    gm.update(gate=o_["gate"], tw=o_["tw_rel"], tb=o_["tb"], vel=o_["vel"], t_src=o_["t_src"])
+                if "transient" in o_:
+                    gm["transient"] = float(o_["transient"])
+                return a_, o_, gm
+
+            def single_map(i):
+                m_ = kept0 & (fid == i)
+                return disc_map(m_)[2] if int(m_.sum()) >= 16 else None
+
+            da, ga, g = disc_map(kept)
+            sp = (ga["scales"][:, :2] / da["s"]).float()
+            q3 = torch.tensor([0.1, 0.5, 0.9], device=dev)
+            qs = torch.quantile(sp.min(dim=-1).values[:: max(1, sp.shape[0] // 500000)], q3)
+            print(f"[disc] {g['n_out'] / 1e6:.3f}M discs from {int(kept0.sum()) / 1e6:.2f}M kept pixels ({int(kept.sum()) / max(1, int(kept0.sum())):.3f} "
+                  f"after one view per surface point within {tol:g}, {time.time() - td0:.0f}s), footprint from the point map on "
+                  f"{float(da['shaped'].float().mean()):.3f} | in plane sigma over the spacing, smaller axis p10 / p50 / p90 "
+                  f"{float(qs[0]):.2f} / {float(qs[1]):.2f} / {float(qs[2]):.2f} | largest axis {float(ga['scale_edges'].median()):.2f} median footprints | "
+                  f"opacity mean {float(ga['opacity'].mean()):.3f}, below 0.5 on {float((ga['opacity'] < 0.5).float().mean()):.4f} | centre moved "
+                  f"{float(ga['offset'].norm(dim=-1).mean()):.4f}"
+                  + (f" | transient share (gate) mean {float(ga['gate'].mean()):.4f}, above 0.5 on {float((ga['gate'] > 0.5).float().mean()):.4f}, "
+                     f"window {float(ga['transient']):g} s, frame gap {gap:.3f} s" if "gate" in ga else ""), flush=True)
+            del da, drop
+        elif anchor is not None:
             pa = {k: [] for k in ("xyz", "fp", "conf", "cam", "camx", "nrm", "vid", "feat", "J", "raw", "t") + (("med",) if observed else ())}
             pf = {k: [] for k in pa}
             tf = torch.tensor([E.fnum(x) / args.fps for x in names], device=dev, dtype=torch.float32)
