@@ -713,11 +713,13 @@ def main():
         xyz_ = t32_("xyz")
         g = dict(xyz=xyz_, means=xyz_ * unit, scales=t32_("scales") * unit, quat=F.normalize(t32_("quat"), dim=-1), opacity=t32_("opacity").reshape(-1),
                  J=t32_("color_clean") / 255.0, unit=unit, n_in=int(xyz_.shape[0]), n_out=int(xyz_.shape[0]),
-                 beta=torch.full((int(xyz_.shape[0]),), 4.0, device=dev))
+                 beta=t32_("beta").reshape(-1) if "beta" in mz_.files else torch.full((int(xyz_.shape[0]),), 4.0, device=dev))
         g["raw"] = g["J"]
         g_far = None
         print(f"[map] post hoc map {args.load_map}: {g['n_out'] / 1e6:.2f}M Gaussians replace the feed forward ones, opacity mean "
-              f"{float(g['opacity'].mean()):.3f}", flush=True)
+              f"{float(g['opacity'].mean()):.3f} | kernel shape b " + ("learned or saved, median %.2f, p10 %.2f, p90 %.2f" % tuple(
+                  float(x) for x in torch.quantile(g["beta"][:: max(1, g["n_out"] // 100000)], torch.tensor([0.5, 0.1, 0.9], device=dev)))
+                  if "beta" in mz_.files else "not saved in the map, 4 for every primitive"), flush=True)
     sync()
     t_map = time.time() - t0
     print(f"[map] confidence > {args.min_conf_thr}: {n_in / 1e6:.2f}M of {n * h * w / 1e6:.2f}M pixels", flush=True)
