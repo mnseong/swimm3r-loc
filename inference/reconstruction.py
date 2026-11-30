@@ -131,6 +131,9 @@ def run_reconstruction(args, filelist, pairs, model):
     elif args.optimizer_dtype == "float32":
         dtype = torch.float32
 
+    import mast3r.cloud_opt.sparse_ga as _sga
+    _sga.INFER_AMP = bool(getattr(args, "infer_fp16", False))
+    print(f"[reconstruct] niter {args.niter1} + {args.niter2}, pair inference {'float16' if _sga.INFER_AMP else 'float32'}")
     scene = sparse_global_alignment(
         filelist,
         pairs,

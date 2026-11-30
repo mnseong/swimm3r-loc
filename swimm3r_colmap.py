@@ -154,6 +154,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--focal_reg_w", type=float, default=10.0)
     p.add_argument("--optimizer_dtype", type=str, default="float32",
                    choices=["float32", "float16"])
+    p.add_argument("--infer_fp16", action="store_true",
+                   help="Pair inference of the global alignment (encoder and decoder) under float16 autocast, the heads stay float32.")
 
     # colmap export
     p.add_argument("--fps_ratio", type=float, default=None,

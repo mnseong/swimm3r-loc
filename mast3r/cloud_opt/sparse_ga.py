@@ -14,6 +14,8 @@ import os
 from collections import namedtuple
 from functools import lru_cache
 from scipy import sparse as sp
+
+INFER_AMP = False
 import copy
 import pickle
 import scipy.cluster.hierarchy as sch
@@ -1190,7 +1192,8 @@ def forward_mast3r(
         if not all(os.path.isfile(p) for p in (path1, path2, path_corres)):
             if model is None:
                 continue
-            res = symmetric_inference(model, img1, img2, device=device)
+            with torch.autocast("cuda", dtype=torch.float16, enabled=INFER_AMP):
+                res = symmetric_inference(model, img1, img2, device=device)
             X11, X21, X22, X12 = [r["pts3d"][0] for r in res]  # (H, W, 3)
             C11, C21, C22, C12 = [r["conf"][0] for r in res]  # (H, W)
             descs = [

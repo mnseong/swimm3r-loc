@@ -76,6 +76,10 @@ if [ "$HOLD" != 0 ]; then
   awk -v s="$HOLD" -v b="$BLOCK" '{a[NR]=$0} END{c=int((s-b)/2); for(i=1;i<=NR;i++){r=(i-1)%s; h=(b==1)?(i%s==0):(r>=c && r<c+b); if (i==1 || i==NR || (b>1 && i-r+s-1>NR)) h=0; if (!h) print a[i]}}' "$SD/all.txt" > "$SD/frames.txt"
   python -c "import json,sys; d=sys.argv[1]; a=[l.strip() for l in open(d+'/all.txt') if l.strip()]; m=set(l.strip() for l in open(d+'/frames.txt')); json.dump({'test_files':[x for x in a if x not in m],'centre_files':[]}, open(d+'/split.json','w'))" "$SD"
   NQ=$(( $(wc -l < "$SD/all.txt") - $(wc -l < "$SD/frames.txt") ))
+  if [ "${MAP_EVERY:-1}" != 1 ]; then
+    awk -v s="$MAP_EVERY" '(NR - 1) % s == 0' "$SD/frames.txt" > "$SD/frames_every.txt" && mv "$SD/frames_every.txt" "$SD/frames.txt"
+    echo "map frames thinned to every $MAP_EVERY of the non query frames: $(wc -l < "$SD/frames.txt"), the queries are unchanged"
+  fi
   SPLIT="$BLOCK consecutive frames of every $HOLD are queries, test $BLOCK : train $((HOLD - BLOCK))"
   if [ "$HM" = same ]; then
     echo "map frames: $(wc -l < "$SD/frames.txt") of $(wc -l < "$SD/all.txt") ($SPLIT), $NQ queries; one Stage 1 reconstruction of all frames gives every pose, the queries are left out of the Gaussian map, the medium field and the retrieval store, and their poses there are the reference (the queries do take part in that reconstruction)"
@@ -191,7 +195,7 @@ if [ ! -f "$MP/mapping_seconds" ]; then
   echo "mapping: Stage 1 of the map frames with the backbone $LORA, no descatter (the Gaussian head reads the observed colour and the water of the physics head)"
   T0=$(date +%s)
   python swimm3r_colmap.py --imagedir "$SCENE/images" --outdir "$MP" "${MAPARGS[@]}" --physics_model "" \
-    --train_test_split none --subset_list "$MP/frames.txt" --winsize "$WIN"
+    --train_test_split none --subset_list "$MP/frames.txt" --winsize "$WIN" ${S1_ARGS:-}
   echo $(( $(date +%s) - T0 )) > "$MP/mapping_seconds"
   echo "$(hostname)" > "$MP/mapping_host"
 fi
