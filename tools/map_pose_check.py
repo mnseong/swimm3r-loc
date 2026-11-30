@@ -32,6 +32,7 @@ def load_map(path):
     with open(path, "rb") as fh:
         sc = pickle.load(fh)
     names = [os.path.basename(x) for x in sc.img_paths]
+    print("[posecheck] %s: cam2w stored as %s" % (path, sc.cam2w.dtype), flush=True)
     c2w = sc.cam2w.detach().cpu().numpy().astype(np.float64)
     try:
         f = float(np.median([float(k[0][0]) for k in sc.intrinsics]))
@@ -41,11 +42,19 @@ def load_map(path):
 
 
 def rotvec(R):
-    c = np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0)
-    th = float(np.arccos(c))
     v = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
     n = float(np.linalg.norm(v))
+    th = float(np.arctan2(n, np.trace(R) - 1.0))
     return np.zeros(3) if n < 1e-12 else v / n * th
+
+
+def rigid(P):
+    P = np.array(P, dtype=np.float64)
+    off = 0.0
+    for i in range(len(P)):
+        off = max(off, float(np.abs(P[i, :3, :3].T @ P[i, :3, :3] - np.eye(3)).max()))
+        P[i, :3, :3] = G.ortho(P[i, :3, :3])
+    return P, off
 
 
 def stats(x):
@@ -57,11 +66,11 @@ def check(names, c2w, ref, k, seps):
     keep = [i for i, n in enumerate(names) if n in ref]
     order = sorted(keep, key=lambda i: int(os.path.splitext(names[i])[0]))
     nm = [names[i] for i in order]
-    M = c2w[order]
-    Rf = np.array([ref[n] for n in nm])
+    M, off_m = rigid(c2w[order])
+    Rf, off_r = rigid([ref[n] for n in nm])
     pm, pr = M[:, :3, 3], Rf[:, :3, 3]
     n = len(nm)
-    out = dict(frames=n)
+    out = dict(frames=n, off_orthonormal=dict(map=off_m, ref=off_r))
     s, R, t = G.similarity(pm, pr)
     res = np.linalg.norm((s * pm @ R.T + t) - pr, axis=1)
     out["global"] = dict(scale=float(s), centre=stats(res), rot_deg=stats([G.angle(R @ M[i, :3, :3], Rf[i, :3, :3]) for i in range(n)]))
@@ -144,6 +153,7 @@ def main():
         msg += " | %d nearest frames: centre %.2f %% p90 %.2f %%, rotation %.2f p90 %.2f deg, above 5 deg %.2f, local scale p10 / p90 %.3f / %.3f" % (
             l["k"], pct(l["centre"]["median"]), pct(l["centre"]["p90"]), l["rot_deg"]["median"], l["rot_deg"]["p90"], l["above_5_deg"],
             l["scale_over_global"]["p10"], l["scale_over_global"]["p90"])
+        msg += " | rotation blocks off orthonormal by %.1e (map) %.1e (reference) before the projection" % (r["off_orthonormal"]["map"], r["off_orthonormal"]["ref"])
         print(msg, flush=True)
         for sp, v in r["relative"].items():
             print("[posecheck] %s | frames %s apart (%d pairs, reference turn %.2f deg): relative rotation error %.2f p90 %.2f deg | turn over the reference: "
