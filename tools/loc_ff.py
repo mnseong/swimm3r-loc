@@ -43,6 +43,7 @@ class Localizer:
         cam = torch.stack([(u - intr[:, 0, 2].float()[:, None, None]) / f * depth, (v - intr[:, 1, 2].float()[:, None, None]) / f * depth, depth], -1)
         self.xyz = cam @ c2w[:, :3, :3].float().transpose(1, 2)[:, None] + c2w[:, None, None, :3, 3].float()
         self.valid = torch.isfinite(self.xyz).all(-1) & (depth > 1e-4) & (conf > min_conf)
+        self.geo_xyz, self.geo_valid, self.geometry = self.xyz, self.valid, "stage1"
         self.c2w = c2w.float()
         self.poses = c2w.detach().cpu().numpy().astype(np.float64)
         self.centres, self.forward = self.c2w[:, :3, 3], self.c2w[:, :3, 2]
@@ -101,11 +102,30 @@ class Localizer:
         o = copy.copy(self)
         o.n = len(keep)
         o.tokens, o.xyz, o.valid, o.c2w = self.tokens[ii], self.xyz[ii], self.valid[ii], self.c2w[ii]
+        o.geo_xyz, o.geo_valid = self.geo_xyz[ii], self.geo_valid[ii]
         o.poses, o.depths, o.kd = self.poses[keep], self.depths[keep], self.kd[ii]
         o.centres, o.forward = o.c2w[:, :3, 3], o.c2w[:, :3, 2]
         o.points = [self.points[i] for i in keep]
         o.pos = None
         return o
+
+    def set_map_geometry(self, depth, alpha, min_alpha=0.5):
+        dev = self.dev
+        depth, alpha = depth.to(dev).float(), alpha.to(dev).float()
+        if tuple(depth.shape) != (self.n, self.h, self.w) or tuple(alpha.shape) != (self.n, self.h, self.w):
+            raise ValueError("map geometry of shape %s, the localizer holds %d frames of %d x %d" % (tuple(depth.shape), self.n, self.h, self.w))
+        v, u = torch.meshgrid(torch.arange(self.h, device=dev, dtype=torch.float32), torch.arange(self.w, device=dev, dtype=torch.float32), indexing="ij")
+        cam = torch.stack([(u - float(self.K[0, 2])) / self.focal * depth, (v - float(self.K[1, 2])) / self.focal * depth, depth], -1)
+        xyz = cam @ self.c2w[:, :3, :3].transpose(1, 2)[:, None] + self.c2w[:, None, None, :3, 3]
+        valid = torch.isfinite(xyz).all(-1) & (depth > 1e-4) & (alpha > float(min_alpha))
+        both = valid & self.valid
+        z0 = ((self.xyz - self.c2w[:, None, None, :3, 3]) * self.c2w[:, None, None, :3, 2]).sum(-1)
+        rel = ((depth - z0).abs() / z0.clamp_min(1e-6))[both]
+        info = dict(valid_map=float(valid.float().mean()), valid_stage1=float(self.valid.float().mean()), both=float(both.float().mean()),
+                    rel_median=float(rel.median()) if rel.numel() else None,
+                    rel_p90=float(torch.quantile(rel[:: max(1, rel.numel() // 500000)], 0.9)) if rel.numel() else None)
+        self.geo_xyz, self.geo_valid, self.geometry = xyz, valid, "map"
+        return info
 
     def megabytes(self):
         return {"tokens": self.tokens.numel() * self.tokens.element_size() / 1e6, "points": self.xyz.numel() * 4 / 1e6}
@@ -159,8 +179,8 @@ class Localizer:
             if len(xm) == 0:
                 continue
             xm = torch.as_tensor(np.ascontiguousarray(xm), device=self.dev, dtype=torch.long)
-            ok = self.valid[i][xm[:, 1], xm[:, 0]]
-            p3d.append(self.xyz[i][xm[:, 1], xm[:, 0]][ok].double().cpu().numpy())
+            ok = self.geo_valid[i][xm[:, 1], xm[:, 0]]
+            p3d.append(self.geo_xyz[i][xm[:, 1], xm[:, 0]][ok].double().cpu().numpy())
             p2d.append(np.ascontiguousarray(xq, dtype=np.float64)[ok.cpu().numpy()])
         sync(self.dev)
         t2 = time.time()

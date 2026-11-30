@@ -268,6 +268,10 @@ def parser():
     ap.add_argument("--proto_ref_tol", type=float, default=2.0, help="--proto: a reference pose counts when its two runs shift the map points by at most this many px")
     ap.add_argument("--proto_px", type=float, default=2.0, help="--proto: a pose counts as registered when the map points shift by at most this many px")
     ap.add_argument("--loc_subsample", type=int, default=8, help="--proto: grid of the matching in px")
+    ap.add_argument("--loc_geometry", choices=("map", "stage1"), default="map",
+                    help="--proto, --gscpe: where a matched pixel of a map frame gets its 3D point from. map: the water free render of the "
+                         "Gaussian map at the pose of that frame (depth where alpha > 0.5), so the pose estimate rests on the map itself; "
+                         "stage1: the Stage 1 depth of that frame above --min_conf_thr, as before. The reference bookkeeping keeps Stage 1.")
     ap.add_argument("--loc_reproj", type=float, default=None, help="--proto: PnP threshold in px (default 0.008 of the image diagonal)")
     ap.add_argument("--gscpe", action="store_true",
                     help="localization protocol of GS-CPE (arXiv 2608.10938, tools/bench_gscpe.py): the queries of --split_json never enter the "
@@ -1137,6 +1141,23 @@ def main():
         poses_np = c2w.cpu().numpy().astype(np.float64)
         loc = loc_ff.Localizer(net, feat, depth, conf, intr, c2w, focal, pp, args.min_conf_thr, dev, subsample=args.loc_subsample,
                                reproj=args.loc_reproj)
+        map_geo = None
+        if args.loc_geometry == "map":
+            with torch.no_grad():
+                dz_, al_ = [], []
+                for i_ in range(n):
+                    _, a1_, d1_ = render(c2w[i_], None, which="restored", t=E.fnum(names[i_]) / args.fps, depth=True)
+                    dz_.append(d1_.reshape(h, w).float())
+                    al_.append(a1_.reshape(h, w).float())
+                map_geo = (torch.stack(dz_), torch.stack(al_))
+                gi_ = loc.set_map_geometry(*map_geo)
+            print(f"[loc] 3D points of the map frames from the Gaussian map (water free render at the pose of each frame, alpha > 0.5): on "
+                  f"{gi_['valid_map']:.3f} of the pixels, the Stage 1 depth above confidence {args.min_conf_thr:g} holds {gi_['valid_stage1']:.3f}, "
+                  f"both {gi_['both']:.3f} | rendered depth against the Stage 1 depth where both hold: median "
+                  + ("%.2f %%, p90 %.2f %%" % (100 * gi_["rel_median"], 100 * gi_["rel_p90"]) if gi_["rel_median"] is not None else "no common pixel"),
+                  flush=True)
+        else:
+            print(f"[loc] 3D points of the map frames from the Stage 1 depth above confidence {args.min_conf_thr:g} (--loc_geometry stage1)", flush=True)
         if args.trt_encoder and args.gscpe and dev.type == "cuda":
             try:
                 import trt_encoder
@@ -1245,6 +1266,8 @@ def main():
             net_pub = AsymmetricMASt3R.from_pretrained(args.mast3r).to(dev).eval()
             loc_pub = loc_ff.Localizer(net_pub, loc_ff.encode_frames(net_pub, imgs), depth, conf, intr, c2w, focal, pp, args.min_conf_thr, dev,
                                        subsample=args.loc_subsample, reproj=args.loc_reproj, name="public MASt3R")
+            if map_geo is not None:
+                loc_pub.set_map_geometry(*map_geo)
         mb = lambda q: os.path.getsize(q) / 1e6 if q and os.path.isfile(q) else 0.0
         n_far = int(g_far["n_out"]) if g_far is not None else 0
         n_win = int(sum(m_["n_out"] for _, m_ in tmaps)) if tmaps else 0

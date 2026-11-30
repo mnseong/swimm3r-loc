@@ -24,7 +24,7 @@ def token_grid(loc):
 
 def token_points(loc, i, ps):
     a, b = ps // 2 - 1, ps // 2
-    x, v = loc.xyz[i], loc.valid[i]
+    x, v = loc.geo_xyz[i], loc.geo_valid[i]
     p = 0.25 * (x[a::ps, a::ps] + x[a::ps, b::ps] + x[b::ps, a::ps] + x[b::ps, b::ps])
     ok = v[a::ps, a::ps] & v[a::ps, b::ps] & v[b::ps, a::ps] & v[b::ps, b::ps]
     return p.reshape(-1, 3), ok.reshape(-1)

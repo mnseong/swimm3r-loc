@@ -73,6 +73,9 @@ def run(ctx):
     res = dict(frames=len(tests), skipped=len(ctx["tests"]) - len(tests), rows=[], notes=[], thresholds=[list(x) for x in THRESHOLDS],
                depth_units=scale, depth_m=depth_m, coarse_iters=n_c, eps=[eps_t, eps_r], warp=wp, fit=ctx.get("ref_fit"),
                ref_source=ctx.get("ref_source", ""), names=list(tests), per_query={})
+    res["geometry"] = getattr(loc, "geometry", "stage1")
+    print("[gscpe] 3D points of the map frames in the estimates: %s" % (
+        "the Gaussian map (water free render at the pose of each map frame)" if res["geometry"] == "map" else "the Stage 1 depth of each map frame"), flush=True)
 
     def save():
         try:

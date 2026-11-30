@@ -110,6 +110,34 @@ def scene():
     return loc, hold, mapf, truth
 
 
+def check_map_geometry():
+    loc, hold, mapf, truth = scene()
+    ps = LF.token_grid(loc)[0]
+    p0, ok0 = LF.token_points(loc, 0, ps)
+    with torch.no_grad():
+        rd = [T.render(tt(truth[i]), depth=True) for i in mapf]
+    depth = torch.stack([r[2].reshape(H, W_) for r in rd])
+    alpha = torch.stack([r[1].reshape(H, W_) for r in rd])
+    info = loc.set_map_geometry(depth, alpha)
+    assert loc.geometry == "map" and info["both"] > 0.5, info
+    assert info["rel_median"] < 0.02, info
+    p1, ok1 = LF.token_points(loc, 0, ps)
+    both = ok0 & ok1
+    assert int(both.sum()) > 20
+    gap = float((p0[both] - p1[both]).norm(dim=-1).median())
+    assert gap < 0.05 * float(loc.depths[0]), (gap, float(loc.depths[0]))
+    hole = alpha.clone()
+    hole[:, : H // 2] = 0.0
+    loc.set_map_geometry(depth, hole)
+    _, ok2 = LF.token_points(loc, 0, ps)
+    gh, gw = H // ps, W_ // ps
+    assert not bool(ok2.reshape(gh, gw)[: gh // 2 - 1].any()) and bool(ok2.reshape(gh, gw)[gh // 2 + 1:].any())
+    sub = loc.sub([0, 1])
+    assert sub.geo_xyz.shape[0] == 2 and sub.geometry == "map"
+    assert loc.xyz is not loc.geo_xyz and bool(loc.valid[0].any())
+    return dict(valid_map=info["valid_map"], rel_median=info["rel_median"], token_gap_over_depth=gap / float(loc.depths[0]))
+
+
 def check_fast():
     loc, hold, mapf, truth = scene()
     hw = (H, W_)
@@ -248,6 +276,7 @@ def check_bench():
 if __name__ == "__main__":
     check_lean_head()
     check_direct_align()
+    print('map geometry', check_map_geometry())
     check_fast()
     check_anchors()
     check_bench()
