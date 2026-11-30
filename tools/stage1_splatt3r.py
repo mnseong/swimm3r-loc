@@ -288,8 +288,8 @@ def parser():
     ap.add_argument("--gscpe_lr", type=float, default=3e-4)
     ap.add_argument("--gscpe_views", type=int, default=4, help="--gscpe: nearby views that vote the visibility mask")
     ap.add_argument("--gscpe_no_ablation", action="store_true", help="--gscpe: leave out the rows without the pyramid, the mask and the water model")
-    ap.add_argument("--gscpe_rows", choices=("all", "paper"), default="all",
-                    help="--gscpe: paper runs only the rows of the paper table (render, match, PnP and fast + check with the TensorRT encoder, or without it where TensorRT is missing)")
+    ap.add_argument("--gscpe_rows", choices=("all", "paper", "fast"), default="all",
+                    help="--gscpe: paper runs only the rows of the paper table (render, match, PnP and fast + check with the TensorRT encoder, or without it where TensorRT is missing); fast runs only that fast + check row, no render, match, PnP pass")
     ap.add_argument("--gscpe_no_fast", action="store_true", help="--gscpe: leave out the rows of the fast path (tools/loc_fast.py)")
     ap.add_argument("--fast_topk", type=int, default=2, help="--gscpe fast path: map frames whose tokens are matched to the tokens of the query")
     ap.add_argument("--fast_photo", choices=("lcn", "affine"), default="lcn",

@@ -44,7 +44,8 @@ def summary(rows, warm, depth_m=None):
 
 
 def run(ctx):
-    paper = ctx.get("rows", "all") == "paper"
+    fast_only = ctx.get("rows", "all") == "fast"
+    paper = ctx.get("rows", "all") in ("paper", "fast")
     dev, loc, fps = ctx["dev"], ctx["loc"], float(ctx["fps"])
     given = ctx["ref_poses"]
     tests = sorted([x for x in ctx["tests"] if x in given], key=E.fnum)
@@ -303,7 +304,7 @@ def run(ctx):
         return [dict(ok=x["coarse"]["ok"] and x["refine"]["valid"], sec=x["retrieval"] + x["coarse"]["seconds"] + x["refine"]["seconds"],
                      pose=x["refine"]["pose"], ev=evaluate(j, x["refine"]["pose"], x["num"])) for j, x in enumerate(runs)]
 
-    if tests:
+    if tests and not fast_only:
         j0 = 0
         fq = loc.encode(imgs[j0])
         i0, _ = loc.retrieve(fq, 1)
@@ -319,7 +320,7 @@ def run(ctx):
     res["difficulty"] = dict(t=float(np.median([r["gap_t"] for r in ref])) if ref else None, r=float(np.median([r["gap_r"] for r in ref])) if ref else None,
                              t_max=float(np.max([r["gap_t"] for r in ref])) if ref else None, r_max=float(np.max([r["gap_r"] for r in ref])) if ref else None,
                              seen=float(np.median([r["seen"] for r in ref])) if ref else None)
-    runs, win = pipeline("underwater", "GS-CPE pipeline")
+    runs, win = ([], None) if fast_only else pipeline("underwater", "GS-CPE pipeline")
     cov = float(ctx.get("covisible", 0.3))
     res["retrieval"] = dict(n=len(runs), covisible=cov,
                             top1=float(100.0 * np.mean([G.covisible(loc.K, ref[j]["pose"], loc.poses[x["idx"]], ref[j]["points"], hw) >= cov
@@ -329,8 +330,9 @@ def run(ctx):
     res["solver"] = max(set(solvers), key=solvers.count) if solvers else "none"
     if solvers and not res["solver"].startswith("cv2"):
         res["notes"].append("OpenCV is missing here, PnP ran as a robust least squares fit from the start pose in place of RANSAC")
-    add("pose of the retrieved map frame", "start", rows_of(runs, "start"))
-    add("coarse: render, match, PnP", "coarse", rows_of(runs, "coarse"), win)
+    if not fast_only:
+        add("pose of the retrieved map frame", "start", rows_of(runs, "start"))
+        add("coarse: render, match, PnP", "coarse", rows_of(runs, "coarse"), win)
     if ctx.get("water") is not None and runs:
         rw, w0 = [], time.time()
         for j in range(len(tests)):
@@ -445,7 +447,7 @@ def run(ctx):
 
         keep_paper = {"fast + check, TensorRT encoder"} if getattr(loc, "trt", None) is not None else {"fast + check (decoder when it fails)"}
         if paper:
-            info["rows"] = "paper: " + ", ".join(sorted(keep_paper))
+            info["rows"] = ("fast only: " if fast_only else "paper: ") + ", ".join(sorted(keep_paper))
 
         def timed(label, family, fn, keep=None):
             if paper and label not in keep_paper:
