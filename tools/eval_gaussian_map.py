@@ -82,6 +82,15 @@ def interpolate_poses(poses, test_nums, train_nums):
 def load_scene(scene_dir, dev, clean_depth=True):
     """Frames, depth, confidence, intrinsics and poses of a Stage 1 output. clean_depth sets the confidence of the
     points that lie in front of the depth of another view to 0 (MASt3R's cleaning), without it every point keeps its own."""
+    lite = os.path.join(scene_dir, "scene_lite.npz")
+    if not os.path.isfile(os.path.join(scene_dir, "scene.pkl")) and os.path.isfile(lite):
+        z = np.load(lite)
+        if bool(clean_depth) != bool(z["clean_depth"]):
+            raise ValueError(f"{lite} was made with clean_depth={bool(z['clean_depth'])}, asked for {bool(clean_depth)}")
+        imgs = torch.from_numpy(z["imgs"].astype(np.float32) / 255.0).permute(0, 3, 1, 2).to(dev)
+        return dict(names=[str(x) for x in z["names"]], imgs=imgs, depth=torch.from_numpy(z["depth"].astype(np.float32)).to(dev),
+                    conf=torch.from_numpy(z["conf"].astype(np.float32)).to(dev), intr=torch.from_numpy(z["intr"].astype(np.float32)).to(dev),
+                    c2w=torch.from_numpy(z["c2w"].astype(np.float32)).to(dev))
     with open(os.path.join(scene_dir, "scene.pkl"), "rb") as f:
         scene = pickle.load(f)
     names = [os.path.basename(p) for p in scene.img_paths]
