@@ -1,0 +1,11 @@
+/ckpt/
+/data/
+/.cache/
+/out*/
+/out*.log
+/fast_table.json
+*.so
+build/
+__pycache__/
+*.engine
+*.pyc
