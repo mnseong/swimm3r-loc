@@ -973,6 +973,16 @@ def sparse_scene_optimizer(
     ):
         # create optimizer
         params = pps + log_focals + quats + trans + log_sizes + core_depth
+        if os.environ.get("GA_REPEAT_SHARED", "0") != "1":
+            seen_, distinct_ = set(), []
+            for p_ in params:
+                if id(p_) not in seen_:
+                    seen_.add(id(p_))
+                    distinct_.append(p_)
+            if len(distinct_) != len(params):
+                print(f"[sparse_ga] Adam: {len(params) - len(distinct_)} repeats of the shared intrinsics dropped, {len(distinct_)} distinct parameters "
+                      f"(GA_REPEAT_SHARED=1 keeps the repeats as before)", flush=True)
+            params = distinct_
         optimizer = torch.optim.Adam(params, lr=1, weight_decay=0, betas=(0.9, 0.9))
         ploss = pix_loss if "meta" in repr(pix_loss) else (lambda a: pix_loss)
 
