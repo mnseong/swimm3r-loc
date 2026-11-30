@@ -124,7 +124,7 @@ def import_tensorrt():
     raise ImportError("no tensorrt python module in this environment or in /usr/lib/python3*/dist-packages")
 
 
-def build_engine(onnx_path, engine_path, fp16=True, workspace_gb=4.0):
+def build_engine(onnx_path, engine_path, fp16=True, workspace_gb=4.0, mode="fp16"):
     trt = import_tensorrt()
     logger = trt.Logger(trt.Logger.WARNING)
     builder = trt.Builder(logger)
@@ -138,8 +138,29 @@ def build_engine(onnx_path, engine_path, fp16=True, workspace_gb=4.0):
         raise RuntimeError("the ONNX graph of the encoder does not parse: " + errs[:500])
     config = builder.create_builder_config()
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, int(workspace_gb * (1 << 30)))
+    if mode == "tf32":
+        fp16 = False
     if fp16:
         config.set_flag(trt.BuilderFlag.FP16)
+    if mode == "mixed":
+        keep = {getattr(trt.LayerType, n) for n in ("MATRIX_MULTIPLY", "CONVOLUTION", "FULLY_CONNECTED") if hasattr(trt.LayerType, n)}
+        flag = getattr(trt.BuilderFlag, "OBEY_PRECISION_CONSTRAINTS", None) or getattr(trt.BuilderFlag, "STRICT_TYPES")
+        config.set_flag(flag)
+        n32 = 0
+        for i in range(network.num_layers):
+            layer = network.get_layer(i)
+            if layer.type in keep:
+                continue
+            if not all(layer.get_output(j).dtype in (trt.float32, trt.float16) for j in range(layer.num_outputs)):
+                continue
+            try:
+                layer.precision = trt.float32
+                for j in range(layer.num_outputs):
+                    layer.set_output_type(j, trt.float32)
+                n32 += 1
+            except Exception:
+                pass
+        print("[trt] mixed precision: %d of %d layers pinned to FP32, matrix products in FP16" % (n32, network.num_layers), flush=True)
     data = builder.build_serialized_network(network, config)
     if data is None:
         raise RuntimeError("TensorRT did not build the encoder engine")
@@ -177,11 +198,11 @@ class TRTEncoder:
         return self.out.float().clone()
 
 
-def cache_key(lora_path, h, w):
+def cache_key(lora_path, h, w, mode="fp16"):
     trt = import_tensorrt()
     st = os.stat(lora_path) if lora_path and os.path.isfile(lora_path) else None
-    raw = "%s|%s|%s|%d|%d|%s|%s|fp16" % (os.path.abspath(lora_path or ""), st.st_size if st else 0, int(st.st_mtime) if st else 0, int(h), int(w),
-                                         trt.__version__, torch.__version__)
+    raw = "%s|%s|%s|%d|%d|%s|%s|%s" % (os.path.abspath(lora_path or ""), st.st_size if st else 0, int(st.st_mtime) if st else 0, int(h), int(w),
+                                       trt.__version__, torch.__version__, mode)
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
@@ -208,32 +229,41 @@ def compare(enc_trt, net, frames, shape, reps=10):
     return dict(cos_mean=float(cos.mean()), cos_min=float(cos.min()), rel=float(max(rel)), ms_trt=1e3 * times["tensorrt"], ms_torch=1e3 * times["pytorch"])
 
 
-def attach(loc, net, lora_path, h, w, dev, cache_dir, frames, min_cos_mean=0.999, min_cos=0.98, log=print):
+def attach(loc, net, lora_path, h, w, dev, cache_dir, frames, min_cos_mean=0.999, min_cos=0.98, log=print, modes=("fp16", "mixed", "tf32")):
     os.makedirs(cache_dir, exist_ok=True)
-    key = cache_key(lora_path, h, w)
-    engine = os.path.join(cache_dir, "encoder_%dx%d_%s.engine" % (int(h), int(w), key))
-    info = dict(engine=engine, built=False, seconds_build=0.0)
-    if not os.path.isfile(engine):
-        onnx_path = os.path.join(cache_dir, "encoder_%dx%d_%s.onnx" % (int(h), int(w), key))
-        a = time.time()
-        log("[trt] exporting the encoder (LoRA merged, %d x %d) to ONNX and building an FP16 TensorRT engine, once (minutes)" % (int(h), int(w)))
-        export_onnx(net, h, w, onnx_path, dev)
-        try:
-            build_engine(onnx_path, engine)
-        finally:
-            for f in os.listdir(cache_dir):
-                if f.startswith(os.path.basename(onnx_path)) or f == os.path.basename(onnx_path):
-                    os.remove(os.path.join(cache_dir, f))
-        info.update(built=True, seconds_build=time.time() - a)
-    enc = TRTEncoder(engine, dev, (h, w))
     shape = torch.tensor([[int(h), int(w)]], device=dev)
     with torch.no_grad():
         _, pos, _ = net._encode_image(frames[0][None].to(dev) * 2.0 - 1.0, shape)
-    info.update(compare(enc, net, frames, shape))
-    info["ok"] = bool(info["cos_mean"] >= min_cos_mean and info["cos_min"] >= min_cos)
-    log("[trt] engine %s (%s): tokens against PyTorch cosine mean %.5f, lowest %.4f, relative difference %.4f | encoder %.1f ms against %.1f ms | %s" % (
-        os.path.basename(engine), "built in %.0f s" % info["seconds_build"] if info["built"] else "cached", info["cos_mean"], info["cos_min"], info["rel"],
-        info["ms_trt"], info["ms_torch"], "used" if info["ok"] else "not used, the tokens differ too much"))
-    if info["ok"]:
-        loc.trt, loc.trt_pos, loc.trt_info = enc, pos, info
+    info = None
+    for mode in modes:
+        key = cache_key(lora_path, h, w, mode)
+        engine = os.path.join(cache_dir, "encoder_%dx%d_%s.engine" % (int(h), int(w), key))
+        info = dict(engine=engine, built=False, seconds_build=0.0, mode=mode)
+        if not os.path.isfile(engine):
+            onnx_path = os.path.join(cache_dir, "encoder_%dx%d_%s.onnx" % (int(h), int(w), key))
+            a = time.time()
+            log("[trt] exporting the encoder (LoRA merged, %d x %d) to ONNX and building a %s TensorRT engine, once (minutes)" % (
+                int(h), int(w), {"fp16": "FP16", "mixed": "mixed precision (FP16 matrix products, FP32 elsewhere)", "tf32": "TF32"}[mode]))
+            export_onnx(net, h, w, onnx_path, dev)
+            try:
+                build_engine(onnx_path, engine, mode=mode)
+            except Exception as e:
+                log("[trt] %s engine did not build: %s: %s" % (mode, type(e).__name__, str(e)[:200]))
+                continue
+            finally:
+                for f in os.listdir(cache_dir):
+                    if f.startswith(os.path.basename(onnx_path)) or f == os.path.basename(onnx_path):
+                        os.remove(os.path.join(cache_dir, f))
+            info.update(built=True, seconds_build=time.time() - a)
+        enc = TRTEncoder(engine, dev, (h, w))
+        info.update(compare(enc, net, frames, shape))
+        info["ok"] = bool(info["cos_mean"] >= min_cos_mean and info["cos_min"] >= min_cos)
+        log("[trt] %s engine %s (%s): tokens against PyTorch cosine mean %.5f, lowest %.4f, relative difference %.4f | encoder %.1f ms against %.1f ms | %s" % (
+            mode, os.path.basename(engine), "built in %.0f s" % info["seconds_build"] if info["built"] else "cached", info["cos_mean"], info["cos_min"], info["rel"],
+            info["ms_trt"], info["ms_torch"], "used" if info["ok"] else "not used, the tokens differ too much"))
+        if info["ok"]:
+            loc.trt, loc.trt_pos, loc.trt_info = enc, pos, info
+            return info
+        del enc
+        torch.cuda.empty_cache()
     return info
