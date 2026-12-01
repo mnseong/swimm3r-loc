@@ -8,3 +8,4 @@ ubs/submodules/build/
 tools/csrc/build/
 overrides/
 anchor_table.json
+/splitgs_orin/

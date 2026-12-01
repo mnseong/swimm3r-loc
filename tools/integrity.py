@@ -106,21 +106,22 @@ def save_manifest(m):
     os.replace(tmp, MANIFEST)
 
 
-def git(*args):
-    return subprocess.run(["git", "-C", D] + list(args), capture_output=True)
+def git(*args, repo=None):
+    return subprocess.run(["git", "-C", repo or D] + list(args), capture_output=True)
 
 
-def cmd_tree(fix):
-    pk = os.path.join(D, ".git", "objects", "pack")
+def cmd_tree(fix, repo=None):
+    repo = os.path.abspath(repo or D)
+    pk = os.path.join(repo, ".git", "objects", "pack")
     if os.path.isdir(pk):
         for f in os.listdir(pk):
             drop_cache(os.path.join(pk, f))
-    fs = git("fsck", "--full", "--no-dangling")
+    fs = git("fsck", "--full", "--no-dangling", repo=repo)
     if fs.returncode != 0:
         print("[integrity] the git object store on the card is damaged (git fsck: %s): clone the branch anew next to this folder, see the instructions of the run" % (
             (fs.stderr or fs.stdout).decode(errors="replace").strip().splitlines() or ["no output"])[-1][:200], flush=True)
         return 1
-    r = git("ls-tree", "-r", "-z", "HEAD")
+    r = git("ls-tree", "-r", "-z", "HEAD", repo=repo)
     if r.returncode != 0:
         print("[integrity] git ls-tree failed: %s" % r.stderr.decode()[:300], flush=True)
         return 1
@@ -135,21 +136,21 @@ def cmd_tree(fix):
     a = time.time()
     bad, size = [], 0
     for p, oid in files:
-        fp = os.path.join(D, p)
+        fp = os.path.join(repo, p)
         if not os.path.isfile(fp):
             bad.append(p)
             continue
         size += os.path.getsize(fp)
         if hash_file(fp, git_blob=True) != oid:
             bad.append(p)
-    print("[integrity] tree: %d tracked files, %.0f MB read from the card in %.0f s, %d differ from the commit%s" % (
-        len(files), size / 1e6, time.time() - a, len(bad), (": " + ", ".join(bad[:8]) + (" ..." if len(bad) > 8 else "")) if bad else ""), flush=True)
+    print("[integrity] tree %s: %d tracked files, %.0f MB read from the card in %.0f s, %d differ from the commit%s" % (
+        os.path.relpath(repo, D) if repo != D else ".", len(files), size / 1e6, time.time() - a, len(bad), (": " + ", ".join(bad[:8]) + (" ..." if len(bad) > 8 else "")) if bad else ""), flush=True)
     if not bad or not fix:
         return 1 if bad else 0
     want = dict(files)
     for p in bad:
-        fp = os.path.join(D, p)
-        r = git("cat-file", "blob", want[p])
+        fp = os.path.join(repo, p)
+        r = git("cat-file", "blob", want[p], repo=repo)
         if r.returncode != 0 or hashlib.sha1(b"blob %d\0" % len(r.stdout) + r.stdout).hexdigest() != want[p]:
             print("[integrity] %s: the git object store on the card is damaged too, fetch the branch again (git fetch --depth 1 --refetch origin orin)" % p, flush=True)
             continue
@@ -158,7 +159,7 @@ def cmd_tree(fix):
             print("[integrity] %s restored from the commit" % p, flush=True)
         except RuntimeError as e:
             print("[integrity] %s" % e, flush=True)
-    left = [p for p in bad if not os.path.isfile(os.path.join(D, p)) or hash_file(os.path.join(D, p), git_blob=True) != want[p]]
+    left = [p for p in bad if not os.path.isfile(os.path.join(repo, p)) or hash_file(os.path.join(repo, p), git_blob=True) != want[p]]
     print("[integrity] tree after repair: %d files still differ%s" % (len(left), (": " + ", ".join(left[:8])) if left else ""), flush=True)
     return 1 if left else 0
 
@@ -365,6 +366,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("tree")
     t.add_argument("--fix", action="store_true")
+    t.add_argument("--repo", default=None)
     sub.add_parser("hf")
     m = sub.add_parser("maps")
     m.add_argument("stems", nargs="+")
@@ -373,7 +375,7 @@ def main():
     a = ap.parse_args()
     os.chdir(D)
     if a.cmd == "tree":
-        return cmd_tree(a.fix)
+        return cmd_tree(a.fix, a.repo)
     if a.cmd == "hf":
         return cmd_hf()
     if a.cmd == "maps":
