@@ -34,7 +34,8 @@ def load(key, v):
                 mc2w = np.array([pj[n] for n in mnames], dtype=np.float64)
             else:
                 mnames, mc2w = RT.map_poses(mdir)
-            return dict(q=d["per_query"][lab], names=d.get("names") or [], row=row, stages=st, label=lab, mnames=mnames, mc2w=mc2w,
+            other = {l2: [x["sec"] for x in d["per_query"][l2][2:] if x.get("sec") is not None] for l2, _ in LABELS if l2 in d["per_query"]}
+            return dict(q=d["per_query"][lab], names=d.get("names") or [], row=row, stages=st, label=lab, mnames=mnames, mc2w=mc2w, secs=other,
                         trt=(d.get("fast") or {}).get("trt"), device=d.get("device"), anchors=(d.get("fast") or {}).get("anchors"))
     return None
 
@@ -44,10 +45,11 @@ def main():
     print("Barbados, render free relocalization on this device (query: TensorRT encoder, tokens matched to the landmarks of the map, PnP; no render, "
           "no decoder), every query of the 1:3 split; recall RELATIVE to the nearest map frame against the GLUEMAP reference (data/videoN/ref.json), "
           "translation in percent of the reference depth, rotation in degrees")
-    print("%-16s %-7s | %4s | %6s %8s | %8s %8s %8s | %-17s | %s" % ("map", "video", "n", "FPS", "ms med", "encoder", "match", "PnP", "rel recall 1/2/5", "row"))
+    print("%-16s %-7s | %4s | %6s %8s | %8s %8s %8s | %-17s | %8s %8s | %s" % ("map", "video", "n", "FPS", "ms med", "encoder", "match", "PnP", "rel recall 1/2/5",
+                                                                     "FPS TRT", "FPS torch", "row"))
     dump = {}
     for k in keys:
-        secs, recs_all = [], []
+        secs, recs_all, allsec = [], [], {}
         for v in VIDEOS:
             r = load(k, v)
             if r is None:
@@ -64,9 +66,13 @@ def main():
             secs += sec
             st = r["stages"]
             fps = 1.0 / max(float(np.mean(sec)), 1e-9) if sec else float("nan")
-            print("%-16s %-7s | %4d | %6.2f %8.1f | %8.1f %8.1f %8.1f | %5.1f %5.1f %5.1f | %s" % (
+            fb = {l2: (1.0 / max(float(np.mean(x)), 1e-9) if x else float("nan")) for l2, x in r["secs"].items()}
+            for l2, x in r["secs"].items():
+                allsec.setdefault(l2, []).extend(x)
+            print("%-16s %-7s | %4d | %6.2f %8.1f | %8.1f %8.1f %8.1f | %5.1f %5.1f %5.1f | %8.2f %8.2f | %s" % (
                 RUNS[k][0], v, s["n"], fps, 1000 * float(np.median(sec)) if sec else float("nan"), 1000 * st.get("encoder", float("nan")),
-                1000 * st.get("tokens", float("nan")), 1000 * st.get("pnp", float("nan")), s["both_1"], s["both_2"], s["both_5"], r["label"]))
+                1000 * st.get("tokens", float("nan")), 1000 * st.get("pnp", float("nan")), s["both_1"], s["both_2"], s["both_5"],
+                fb.get(LABELS[0][0], float("nan")), fb.get(LABELS[1][0], float("nan")), r["label"]))
             dump.setdefault(k, {})[v] = dict(fps=fps, ms_median=1000 * float(np.median(sec)) if sec else None, stages=st, rel=[s["both_%d" % t] for t in REL],
                                              anchors=r["anchors"], trt=r["trt"], device=r["device"])
         if secs:
@@ -74,9 +80,15 @@ def main():
             fps = 1.0 / max(float(np.mean(secs)), 1e-9)
             print("%-16s %-7s | %4d | %6.2f %8.1f | %26s | %5.1f %5.1f %5.1f |" % (RUNS[k][0], "pooled", s["n"], fps, 1000 * float(np.median(secs)), "",
                                                                                  s["both_1"], s["both_2"], s["both_5"]))
-            dump.setdefault(k, {})["pooled"] = dict(fps=fps, ms_median=1000 * float(np.median(secs)), rel=[s["both_%d" % t] for t in REL])
+            fpl = {l2: 1.0 / max(float(np.mean(x)), 1e-9) for l2, x in allsec.items() if x}
+            dump.setdefault(k, {})["pooled"] = dict(fps=fps, ms_median=1000 * float(np.median(secs)), rel=[s["both_%d" % t] for t in REL],
+                                                    fps_trt=fpl.get(LABELS[0][0]), fps_torch=fpl.get(LABELS[1][0]))
+            print("%-16s %-7s | pooled FPS with the TensorRT encoder %s, with the PyTorch encoder %s" % (
+                RUNS[k][0], "", "%.2f" % fpl[LABELS[0][0]] if LABELS[0][0] in fpl else "-", "%.2f" % fpl[LABELS[1][0]] if LABELS[1][0] in fpl else "-"))
     json.dump(dump, open("anchor_table.json", "w"), indent=1, default=float)
-    print("In short: FPS pooled over all queries per map, " + ", ".join("%s %.2f" % (RUNS[k][0], dump[k]["pooled"]["fps"]) for k in keys if "pooled" in dump.get(k, {})))
+    sh = lambda x: "-" if x is None else "%.2f" % x
+    print("In short: FPS pooled over all queries per map (TensorRT / PyTorch encoder), " + ", ".join(
+        "%s %s / %s" % (RUNS[k][0], sh(dump[k]["pooled"].get("fps_trt")), sh(dump[k]["pooled"].get("fps_torch"))) for k in keys if "pooled" in dump.get(k, {})))
     print("details: anchor_table.json")
 
 

@@ -1272,7 +1272,8 @@ def main():
             try:
                 import trt_encoder
                 trt_encoder.attach(loc, net, args.lora or "public_mast3r", h, w, dev, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".cache", "trt"),
-                                   [imgs[i] for i in range(min(3, n))], log=lambda m: print(m, flush=True))
+                                   [imgs[i] for i in range(min(3, n))], log=lambda m: print(m, flush=True),
+                                   modes=tuple(m_ for m_ in os.environ.get("TRT_MODES", "fp16,mixed,tf32,fp32").split(",") if m_))
             except Exception as e:
                 print(f"[trt] the TensorRT encoder is not used: {type(e).__name__}: {str(e)[:300]}", flush=True)
         ref_poses, ref_fit, ref_text, ref_src = None, None, None, None
