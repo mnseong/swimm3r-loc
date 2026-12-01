@@ -44,8 +44,9 @@ def summary(rows, warm, depth_m=None):
 
 
 def run(ctx):
-    fast_only = ctx.get("rows", "all") == "fast"
-    paper = ctx.get("rows", "all") in ("paper", "fast")
+    anchor_only = ctx.get("rows", "all") == "anchors"
+    fast_only = ctx.get("rows", "all") in ("fast", "anchors")
+    paper = ctx.get("rows", "all") in ("paper", "fast", "anchors")
     dev, loc, fps = ctx["dev"], ctx["loc"], float(ctx["fps"])
     given = ctx["ref_poses"]
     tests = sorted([x for x in ctx["tests"] if x in given], key=E.fnum)
@@ -428,7 +429,7 @@ def run(ctx):
         ak = dict(photo=fk["photo"], levels=fk["levels"], iters=fk["iters"], support=int(ctx.get("fast_support", 64)))
         anchors, low = None, None
         try:
-            if paper:
+            if paper and not anchor_only:
                 raise StopIteration
             anchors = LF.TokenAnchors(loc, cell=float(ctx.get("fast_cell", 0.25)))
             info["anchors"] = dict(n=anchors.m, tokens=anchors.n_tokens, cell=anchors.cell, voxel=anchors.voxel, dim=anchors.dim, mb=anchors.megabytes(),
@@ -446,8 +447,10 @@ def run(ctx):
             return dict(r, pose=r["coarse"], seconds=r["seconds"] - r["stages"]["render"] - r["stages"]["align"])
 
         keep_paper = {"fast + check, TensorRT encoder"} if getattr(loc, "trt", None) is not None else {"fast + check (decoder when it fails)"}
+        if anchor_only:
+            keep_paper = {"anchors, PnP only", "anchors, PnP only, TensorRT encoder"}
         if paper:
-            info["rows"] = ("fast only: " if fast_only else "paper: ") + ", ".join(sorted(keep_paper))
+            info["rows"] = ("anchors only: " if anchor_only else "fast only: " if fast_only else "paper: ") + ", ".join(sorted(keep_paper))
 
         def timed(label, family, fn, keep=None):
             if paper and label not in keep_paper:
@@ -507,6 +510,9 @@ def run(ctx):
         if ctx.get("loc_public") is not None:
             timed("public MASt3R: tokens, PnP, alignment", "public", lambda im: LF.localize_fast(ctx["loc_public"], im, at("underwater"), **fk))
         if anchors is not None:
+            timed("anchors, PnP only", "anchor", lambda im: LF.localize_anchor(loc, im, anchors, support=ak["support"]), "anchor_pnp")
+            if getattr(loc, "trt", None) is not None:
+                timed("anchors, PnP only, TensorRT encoder", "trt", with_trt(lambda im: LF.localize_anchor(loc, im, anchors, support=ak["support"])), "trt_anchor_pnp")
             timed("anchors: map tokens in 3D, alignment", "anchor", lambda im: LF.localize_fast(loc, im, at("underwater"), anchors=anchors, **ak), "anchor")
             timed("anchors + check (decoder if it fails)", "anchor", lambda im: LF.localize_tiered(loc, im, at("underwater"), check=chk, anchors=anchors, **ak),
                   "anchor_tiered")

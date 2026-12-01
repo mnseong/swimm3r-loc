@@ -70,7 +70,8 @@ if [ "$HOLD" != 0 ]; then
   SD="$OUT/map_${MM}${TAG}_hold${HB}w${WIN}"
   RS=""
   [ "$HM" = register ] && [ "${REF_MATCHER:-ours}" = loftr ] && RS="_loftr"
-  case "$HM" in register) O="$OUT/${M}${TAG}_hold${HB}w${WIN}${RS}" ;; moved) O="$OUT/${M}${TAG}_hold${HB}w${WIN}_moved" ;; same) SD="$OUT/split_${M}${TAG}_hold${HB}"; O="$OUT/${M}${TAG}_hold${HB}_same" ;; esac
+  OT="${OUT_TAG:+_$OUT_TAG}"
+  case "$HM" in register) O="$OUT/${M}${TAG}${OT}_hold${HB}w${WIN}${RS}" ;; moved) O="$OUT/${M}${TAG}${OT}_hold${HB}w${WIN}_moved" ;; same) SD="$OUT/split_${M}${TAG}_hold${HB}"; O="$OUT/${M}${TAG}_hold${HB}_same" ;; esac
   mkdir -p "$SD" "$O"
   ls "$SCENE/images" | grep -E '\.(jpg|jpeg|png)$' | sort > "$SD/all.txt"
   awk -v s="$HOLD" -v b="$BLOCK" '{a[NR]=$0} END{c=int((s-b)/2); for(i=1;i<=NR;i++){r=(i-1)%s; h=(b==1)?(i%s==0):(r>=c && r<c+b); if (i==1 || i==NR || (b>1 && i-r+s-1>NR)) h=0; if (!h) print a[i]}}' "$SD/all.txt" > "$SD/frames.txt"
@@ -183,19 +184,27 @@ fi
 case "$M" in
   s3rws)
     [ -f "$MP/mapping_seconds" ] || { echo "no map made on sia at $MP: bash fetch_maps.sh \"$(dirname "$MP")__$(basename "$MP")\""; exit 1; }
-    [ -f "$MP/posthoc/map_trained.npz" ] && [ -f "$MP/posthoc/ws_medium.npz" ] || { echo "no WaterSplatting map in $MP/posthoc"; exit 1; }
-    LOC+=(--load_map "$MP/posthoc/map_trained.npz" --ws_medium "$MP/posthoc/ws_medium.npz")
+    PM="${POSTHOC_MAP:-$MP/posthoc/map_trained.npz}"; PW="${POSTHOC_WS_MEDIUM:-$MP/posthoc/ws_medium.npz}"
+    [ -f "$PM" ] && [ -f "$PW" ] || { echo "no WaterSplatting map at $PM and $PW"; exit 1; }
+    LOC+=(--load_map "$PM" --ws_medium "$PW")
+    [ -n "${POSTHOC_MAP:-}" ] && echo "model: WaterSplatting map replaced by $PM with the medium $PW (same Stage 1 map frames)"
     echo "model: Splatt3R-Public + WaterSplatting of sia (Gaussians and direction medium of the per scene WaterSplatting run on the public Splatt3R Stage 1 map, $(cat "$MP/posthoc/source.txt" 2>/dev/null)), localized here" ;;
   v20post|v20sia|v27post)
     [ -f "$MP/mapping_seconds" ] || { echo "no map made on sia at $MP: bash fetch_maps.sh \"$(dirname "$MP")__$(basename "$MP")\""; exit 1; }
     if [ "$M" = v20post ] || [ "$M" = v27post ]; then
-      [ -f "$MP/posthoc/map_trained.npz" ] && [ -f "$MP/posthoc/medium_field_trained.pt" ] || { echo "no post hoc map in $MP/posthoc"; exit 1; }
-      LOC+=(--load_map "$MP/posthoc/map_trained.npz" --load_field "$MP/posthoc/medium_field_trained.pt")
+      PM="${POSTHOC_MAP:-$MP/posthoc/map_trained.npz}"; PF="${POSTHOC_FIELD:-$MP/posthoc/medium_field_trained.pt}"
+      [ -f "$PM" ] && [ -f "$PF" ] || { echo "no post hoc map at $PM and $PF"; exit 1; }
+      LOC+=(--load_map "$PM" --load_field "$PF")
+      [ -n "${POSTHOC_MAP:-}" ] && echo "model: post hoc map replaced by $PM with the field $PF (same Stage 1 map frames)"
       echo "model: Swimm3R ${M%post} with the post hoc map of sia ($(cat "$MP/posthoc/source.txt" 2>/dev/null)), localized here; the post hoc training is offline, between the visits"
     else
       echo "model: Swimm3R v20, feed forward map on the same Stage 1 map as the post hoc model (made on sia)"
     fi ;;
 esac
+if [ -n "${MAP_POSES:-}" ]; then
+  [ -f "$MAP_POSES" ] || { echo "no map frame poses at $MAP_POSES"; exit 1; }
+  LOC+=(--map_poses_json "$MAP_POSES")
+fi
 if [ ! -f "$MP/mapping_seconds" ]; then
   echo "mapping: Stage 1 of the map frames with the backbone $LORA, no descatter (the Gaussian head reads the observed colour and the water of the physics head)"
   T0=$(date +%s)

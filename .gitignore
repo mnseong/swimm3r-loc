@@ -9,3 +9,5 @@ build/
 __pycache__/
 *.engine
 *.pyc
+overrides/
+anchor_table.json

@@ -363,6 +363,50 @@ def localize_fast(loc, img, render_at, topk=2, thr_px=None, half=False, photo="l
                 corr=al["corr"], valid=al["valid"], steps=al["steps"], shift=al["shift"], stages=t, seconds=float(sum(t.values())), fq=fq)
 
 
+def localize_anchor(loc, img, anchors, half=False, thr_px=None, guided=True, support=64):
+    t = {}
+    sync(loc.dev)
+    a = time.time()
+    fq = loc.encode(img, half=half)
+    sync(loc.dev)
+    t["encoder"] = time.time() - a
+    a = time.time()
+    ps = token_grid(loc)[0]
+    thr = float(thr_px) if thr_px else 0.5 * ps
+    p2d, p3d, n_mutual, state = anchors.match(loc, fq)
+    vote = vote_frame(loc, p3d)
+    start = loc.poses[vote] if vote is not None else None
+    sync(loc.dev)
+    t["tokens"] = time.time() - a
+    a = time.time()
+    sol = G.solve_pnp(p3d, p2d, loc.K, thr, start) if len(p2d) >= 6 else None
+    ok = sol is not None and bool(np.isfinite(sol["c2w"]).all())
+    t["pnp"] = time.time() - a
+    n_first, n_seen, n_agree, densified = int(len(p2d)), 0, 0, False
+    if ok and guided:
+        a = time.time()
+        g2d, g3d, n_seen = anchors.guided(state, sol["c2w"], loc.K)
+        n_agree = int(len(g2d))
+        sync(loc.dev)
+        t["tokens"] += time.time() - a
+        a = time.time()
+        if int(sol["inliers"]) < int(support) and len(g2d) > len(p2d):
+            x = G.polish(G._to_x(sol["c2w"]), g3d, g2d, loc.K, thr)
+            if x is not None:
+                p2d, p3d, densified = g2d, g3d, True
+                sol = dict(c2w=G._to_c2w(x), inliers=int((G._errors(x, g3d, g2d, loc.K) < thr).sum()))
+        t["pnp"] += time.time() - a
+    if ok:
+        pose = np.asarray(sol["c2w"], dtype=np.float64)
+        idx = loc.near(pose, 1)
+    else:
+        idx = [vote] if vote is not None else [0]
+        pose = np.asarray(loc.poses[idx[0]], dtype=np.float64)
+    t["render"], t["align"] = 0.0, 0.0
+    return dict(ok=bool(ok), pose=pose, coarse=pose, idx=list(idx), matches=int(len(p2d)), mutual=int(n_mutual), inliers=int(sol["inliers"]) if ok else 0,
+                first=n_first, seen=int(n_seen), agree=int(n_agree), densified=bool(densified), stages=t, seconds=float(sum(t.values())), fq=fq)
+
+
 def passes(r, min_inliers=12, min_ratio=0.2, min_corr=0.25, min_valid=0.25, max_shift=(0.5, 20.0)):
     if not r["ok"] or r["corr"] is None or r["shift"] is None:
         return False
