@@ -5,6 +5,8 @@ cd "$D"
 VIDEOS="${VIDEOS:-video1 video2 video3 video4}"
 METHODS="${RUN_METHODS:-swimm3r splatt3r_ws 3rgs_ws}"
 tagof() { [ "$1" = video1 ] && echo "" || echo "_$1"; }
+export TRT_MODES="${TRT_MODES:-fp32}"
+echo "[anchor] TensorRT precision for every map: $TRT_MODES (one setting for all methods)"
 [ -d overrides/lbtopa ] || bash fetch_maps.sh overrides_anchor || echo "[anchor] the replacement maps could not be fetched"
 for V in $VIDEOS; do
   for B in "out_v27 v27post" "out_s3rws s3rws"; do

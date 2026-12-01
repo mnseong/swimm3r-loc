@@ -138,8 +138,10 @@ def build_engine(onnx_path, engine_path, fp16=True, workspace_gb=4.0, mode="fp16
         raise RuntimeError("the ONNX graph of the encoder does not parse: " + errs[:500])
     config = builder.create_builder_config()
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, int(workspace_gb * (1 << 30)))
-    if mode == "tf32":
+    if mode in ("tf32", "fp32"):
         fp16 = False
+    if mode == "fp32" and hasattr(trt.BuilderFlag, "TF32"):
+        config.clear_flag(trt.BuilderFlag.TF32)
     if fp16:
         config.set_flag(trt.BuilderFlag.FP16)
     if mode == "mixed":
@@ -229,7 +231,7 @@ def compare(enc_trt, net, frames, shape, reps=10):
     return dict(cos_mean=float(cos.mean()), cos_min=float(cos.min()), rel=float(max(rel)), ms_trt=1e3 * times["tensorrt"], ms_torch=1e3 * times["pytorch"])
 
 
-def attach(loc, net, lora_path, h, w, dev, cache_dir, frames, min_cos_mean=0.999, min_cos=0.98, log=print, modes=("fp16", "mixed", "tf32")):
+def attach(loc, net, lora_path, h, w, dev, cache_dir, frames, min_cos_mean=0.999, min_cos=0.98, log=print, modes=("fp16", "mixed", "tf32", "fp32")):
     os.makedirs(cache_dir, exist_ok=True)
     shape = torch.tensor([[int(h), int(w)]], device=dev)
     with torch.no_grad():
@@ -243,7 +245,7 @@ def attach(loc, net, lora_path, h, w, dev, cache_dir, frames, min_cos_mean=0.999
             onnx_path = os.path.join(cache_dir, "encoder_%dx%d_%s.onnx" % (int(h), int(w), key))
             a = time.time()
             log("[trt] exporting the encoder (LoRA merged, %d x %d) to ONNX and building a %s TensorRT engine, once (minutes)" % (
-                int(h), int(w), {"fp16": "FP16", "mixed": "mixed precision (FP16 matrix products, FP32 elsewhere)", "tf32": "TF32"}[mode]))
+                int(h), int(w), {"fp16": "FP16", "mixed": "mixed precision (FP16 matrix products, FP32 elsewhere)", "tf32": "TF32", "fp32": "FP32 (TF32 off)"}[mode]))
             export_onnx(net, h, w, onnx_path, dev)
             try:
                 build_engine(onnx_path, engine, mode=mode)
