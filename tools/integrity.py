@@ -32,6 +32,8 @@ REPO = os.environ.get("MAPS_REPO", "mskweon/swimm3r-loc-maps")
 MANIFEST = os.path.join(D, ".cache", "maps", "manifest.json")
 CHUNK = 8 << 20
 REGENERATED = {"all.txt", "frames.txt", "split.json", "frames_every.txt"}
+WARM = os.environ.get("INTEGRITY_WARM", "0") == "1"
+SRC = "memory (page cache kept, INTEGRITY_WARM=1)" if WARM else "the card"
 MAPS_HF_HOME = os.environ.get("HF_HOME") or os.path.join(D, ".cache", "hf")
 
 
@@ -44,6 +46,8 @@ def maps_token():
 
 
 def drop_cache(path):
+    if WARM:
+        return
     try:
         fd = os.open(path, os.O_RDONLY)
     except OSError:
@@ -143,7 +147,7 @@ def cmd_tree(fix, repo=None):
         size += os.path.getsize(fp)
         if hash_file(fp, git_blob=True) != oid:
             bad.append(p)
-    print("[integrity] tree %s: %d tracked files, %.0f MB read from the card in %.0f s, %d differ from the commit%s" % (
+    print(("[integrity] tree %s: %d tracked files, %.0f MB read from " + SRC + " in %.0f s, %d differ from the commit%s") % (
         os.path.relpath(repo, D) if repo != D else ".", len(files), size / 1e6, time.time() - a, len(bad), (": " + ", ".join(bad[:8]) + (" ..." if len(bad) > 8 else "")) if bad else ""), flush=True)
     if not bad or not fix:
         return 1 if bad else 0
@@ -318,7 +322,7 @@ def ensure(stems_or_patterns, man=None):
         elif same:
             bad = verify(rels, man)
             if not bad:
-                print("[integrity] maps: %s ok (%d files checked on the card)" % (stem, len(rels)), flush=True)
+                print("[integrity] maps: %s ok (%d files checked in %s)" % (stem, len(rels), SRC), flush=True)
                 continue
             print("[integrity] maps: %s has %d files that differ from their record (%s), fetched again" % (stem, len(bad), ", ".join(bad[:4])), flush=True)
         else:
@@ -326,7 +330,7 @@ def ensure(stems_or_patterns, man=None):
         try:
             data, sha = fetch_tar(stem, info)
             n = extract(stem, data, sha, man)
-            print("[integrity] maps: %s ready, %d files written and read back from the card%s" % (
+            print(("[integrity] maps: %s ready, %d files written and read back from " + SRC + "%s") % (
                 stem, n, "" if info["sha256"] else " (the dataset lists no sha256 for this tar, only the read back is checked)"), flush=True)
         except Exception as e:
             print("[integrity] maps: %s not ready: %s" % (stem, str(e)[:300]), flush=True)
@@ -352,7 +356,7 @@ def cmd_files(paths):
         print("[integrity] files missing or without a record (fetched by an older script): %s, run the maps command for their tar" % ", ".join(unknown[:6]), flush=True)
     bad = verify(rels, man)
     if not bad:
-        print("[integrity] files: %d checked on the card, all match" % len(rels), flush=True)
+        print("[integrity] files: %d checked in %s, all match" % (len(rels), SRC), flush=True)
         return 1 if unknown else 0
     stems = sorted({man[r]["tar"] for r in bad})
     print("[integrity] files: %d differ (%s), their tars fetched again: %s" % (len(bad), ", ".join(bad[:4]), ", ".join(stems)), flush=True)

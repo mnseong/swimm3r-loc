@@ -14,6 +14,7 @@ matching, poselib PnP, synchronised), so the FPS is the pooled mean over the 111
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 import sys
@@ -33,6 +34,26 @@ ROWS = ("Swimm3R", "Splatt3R + WS", "3R-GS + WS")
 def manifest():
     with open(os.path.join(DATA, "manifest.json")) as f:
         return json.load(f)
+
+
+class Verified:
+    def __init__(self):
+        with open(os.path.join(D, ".cache", "maps", "manifest.json")) as f:
+            self.rec = json.load(f)
+        self.n, self.mb = 0, 0.0
+
+    def read(self, path):
+        rel = os.path.normpath(os.path.relpath(os.path.abspath(path), D))
+        rec = self.rec.get(rel)
+        if rec is None:
+            raise RuntimeError("%s has no sha256 record, fetch it with run_splitgs_orin.sh" % rel)
+        with open(os.path.join(D, rel), "rb") as f:
+            b = f.read()
+        if hashlib.sha256(b).hexdigest() != rec["sha256"]:
+            raise RuntimeError("%s as read into this process differs from its sha256 record" % rel)
+        self.n += 1
+        self.mb += len(b) / 1e6
+        return b
 
 
 def angle(Ra, Rb):
@@ -61,11 +82,9 @@ def splitgs():
     return T
 
 
-def install_weights(man):
-    src = os.path.join(DATA, "superpoint_v1.pth")
+def install_weights(V):
     dst = os.path.join(SG, "encoders", "sp_encoder", "weights", "superpoint_v1.pth")
-    with open(src, "rb") as f:
-        b = f.read()
+    b = V.read(os.path.join(DATA, "superpoint_v1.pth"))
     want = hashlib.sha256(b).hexdigest()
     have = None
     if os.path.isfile(dst):
@@ -76,6 +95,9 @@ def install_weights(man):
         sys.path.insert(0, os.path.join(D, "tools"))
         import integrity
         integrity.write_checked(dst, b)
+    with open(dst, "rb") as f:
+        if hashlib.sha256(f.read()).hexdigest() != want:
+            raise RuntimeError("%s differs from the checked SuperPoint weights" % dst)
     return want
 
 
@@ -83,7 +105,8 @@ def run(name):
     import torch
     import torch.nn.functional as F
     import yaml
-    man = manifest()
+    V = Verified()
+    man = json.loads(V.read(os.path.join(DATA, "manifest.json")))
     m = man["maps"][name]
     cfg_path = os.path.join(SG, "configs", "SplitGSLoc.yaml")
     with open(cfg_path) as f:
@@ -91,7 +114,7 @@ def run(name):
     if cfg_text != man["config"]:
         print("[splitgs] %s differs from the config of the Ada run, stopped" % cfg_path, flush=True)
         return 1
-    install_weights(man)
+    install_weights(V)
     T = splitgs()
     from scene.kpdetector import simple_nms
     from utils.pose_utils import solve_pose_return_info
@@ -138,11 +161,11 @@ def run(name):
     config["feature_type"] = m["feature_type"]
     config["longest_edge"] = m["longest_edge"]
     T.config = config
-    z = np.load(os.path.join(DATA, "landmarks", name + ".npz"))
+    z = np.load(io.BytesIO(V.read(os.path.join(DATA, "landmarks", name + ".npz"))))
     loc = Loc(Landmarks(z["xyz"], z["loc"]), config)
     rows = []
     for i, q in enumerate(m["queries"]):
-        arr = np.load(os.path.join(DATA, "images", q["image"] + ".npy"))
+        arr = np.load(io.BytesIO(V.read(os.path.join(DATA, "images", q["image"] + ".npy"))))
         img = (torch.from_numpy(arr).permute(2, 0, 1) / 255.0).clamp(0.0, 1.0).contiguous().pin_memory()
         a = time.time()
         r = loc.localize(img.to("cuda"), q["fovx"], q["fovy"])["sparse"]
@@ -169,6 +192,7 @@ def run(name):
     with open(os.path.join(OUT, name + ".json"), "w") as f:
         json.dump(dict(name=name, row=m["row"], video=m["video"], device=torch.cuda.get_device_name(0), torch=torch.__version__,
                        poselib=getattr(sys.modules.get("poselib"), "__version__", "unknown"), rows=rows), f, indent=1)
+    print("[splitgs] %s: all %d inputs (%.0f MB) matched their sha256 inside this process" % (name, V.n, V.mb), flush=True)
     print("[splitgs] %s done, %.4f s per query (Ada %.4f)" % (name, float(np.mean([r["sec"] for r in rows])),
                                                               float(np.mean([q["ada"]["sec"] for q in m["queries"]]))), flush=True)
     return 0
