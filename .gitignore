@@ -11,3 +11,4 @@ __pycache__/
 *.pyc
 overrides/
 anchor_table.json
+/splitgs_orin/
