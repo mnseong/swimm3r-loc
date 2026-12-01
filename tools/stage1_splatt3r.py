@@ -305,7 +305,9 @@ def parser():
     ap.add_argument("--transport_diag_level", type=int, default=2)
     ap.add_argument("--transport_diag_points", type=int, default=4096)
     ap.add_argument("--transport_diag_max_queries", type=int, default=0)
-    ap.add_argument("--gscpe_rows", choices=("all", "paper", "fast"), default="all",
+    ap.add_argument("--map_poses_json", default=None,
+                    help="poses of the map frames by image name (camera to world, the frame of --load_map); map frames missing from it are dropped")
+    ap.add_argument("--gscpe_rows", choices=("all", "paper", "fast", "anchors"), default="all",
                     help="--gscpe: paper runs only the rows of the paper table (render, match, PnP and fast + check with the TensorRT encoder, or without it where TensorRT is missing); fast runs only that fast + check row, no render, match, PnP pass")
     ap.add_argument("--gscpe_no_fast", action="store_true", help="--gscpe: leave out the rows of the fast path (tools/loc_fast.py)")
     ap.add_argument("--fast_topk", type=int, default=2, help="--gscpe fast path: map frames whose tokens are matched to the tokens of the query")
@@ -411,6 +413,19 @@ def main():
         print(f"[holdout] {len(held)} queries of {args.map_holdout} left out of the map of {args.scene_dir}: {len(keep)} map frames build the "
               f"Gaussians, the medium field and the store; the reference is the pose of every query in this same reconstruction (focal of the "
               f"map frames {held_info['focal_map']:.2f}, of the queries {held_info['focal_queries']:.2f})", flush=True)
+    if args.map_poses_json:
+        mp_ = json.load(open(args.map_poses_json))
+        keep = [i for i, nm in enumerate(names) if nm in mp_]
+        if len(keep) < 3:
+            ap.error(f"--map_poses_json {args.map_poses_json} holds {len(keep)} of the {len(names)} map frames")
+        kk = torch.as_tensor(keep, device=imgs.device)
+        old_ = c2w[kk].detach().clone()
+        names = [names[i] for i in keep]
+        imgs, depth, conf, intr = imgs[kk], depth[kk], conf[kk], intr[kk]
+        c2w = torch.stack([torch.as_tensor(np.asarray(mp_[nm], dtype=np.float32), dtype=c2w.dtype, device=c2w.device) for nm in names])
+        dt_ = (c2w[:, :3, 3] - old_[:, :3, 3]).norm(dim=1)
+        print(f"[poses] {len(keep)} map frames take their poses from {args.map_poses_json} (the frame of the loaded map), the other frames are dropped; "
+              f"camera centres moved by a median of {float(dt_.median()):.4f} units from the Stage 1 poses", flush=True)
     n, _, h, w = imgs.shape
     diag_idx = sorted(set(np.linspace(0, n - 1, args.diag).round().astype(int).tolist())) if args.diag > 0 else []
     from model.lora_model import LoRAMast3r

@@ -6,3 +6,5 @@ __pycache__/
 ubs/submodules/build/
 .cache/
 tools/csrc/build/
+overrides/
+anchor_table.json

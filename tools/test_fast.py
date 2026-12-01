@@ -190,6 +190,9 @@ def check_anchors():
         f = LF.localize_fast(loc, img, render_at, topk=2, **kw)
         a = LF.localize_fast(loc, img, render_at, anchors=A, guided=False, **kw)
         b = LF.localize_fast(loc, img, render_at, anchors=A, **kw)
+        q = LF.localize_anchor(loc, img, A)
+        assert set(q["stages"]) == {"encoder", "tokens", "pnp", "render", "align"} and q["stages"]["render"] == 0.0 and q["stages"]["align"] == 0.0
+        assert q["ok"] and np.allclose(q["pose"], b["coarse"], atol=1e-6) and q["inliers"] == b["inliers"] and q["idx"] == b["idx"], (q["pose"], b["coarse"])
         g = LF.localize_fast(loc, img, render_at, anchors=A, support=10 ** 6, **kw)
         c = LF.localize_fast(loc, img, render_at, anchors=A16, **kw)
         d = LF.localize_tiered(loc, img, render_at, anchors=A, **kw)
@@ -271,6 +274,17 @@ def check_bench():
     assert fa["anchors"]["n"] > 64 and fa["anchors"]["low_dim"] == 16 and fa["anchor"]["agree"] > 0 and fa["anchor_tiered"]["fallback"] == 0.0 and "anchor_low" in fa
     assert "Anchors: the tokens of all map frames" in text and "anchors in view agree" in text and "anchors + check, half precision" not in labels
     assert "no render, branch only, half prec." not in labels and "fast + check, half precision" not in labels
+    pa = row("anchors, PnP only")
+    assert pa["px"] < 4.0 and abs(pa["px"] - pnp["px"]) < 1e-6 and "anchor_pnp" in fa and fa["anchor_pnp"]["stages"]["render"] == 0.0, (pa, pnp)
+    res2 = C.run(dict(dev=torch.device("cpu"), tests=[name(i) for i in hold], fps=5.0, warmup=1, map_nums=mapf, load=load, medium=lambda num, pose: {},
+                      render=strict, score=score, loc=loc, out_dir=tempfile.mkdtemp(), ref_poses={name(i): truth[i] for i in hold}, ref_fit=fit,
+                      ref_source="truth", rows="anchors", fast_photo="affine", fast_levels=(2, 1, 0), fast_iters=(6, 4, 3)))
+    labels2 = [r["label"] for r in res2["rows"]]
+    assert labels2 == ["anchors, PnP only"], labels2
+    print("anchors only rows:", labels2, "%.3f px" % res2["rows"][0]["px"])
+    text2 = C.report(res2, dict(scene="synthetic scene", map_frames=len(mapf), hw=[H, W_], primitives=0, map_mb=0.0, model="stand in", mapping_seconds=None,
+                                weights_mb={"none": 0.0}, reference="registered", split="test : train = 1 : 3.3"))
+    assert "anchors, PnP only" in text2
 
 
 if __name__ == "__main__":
