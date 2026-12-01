@@ -290,6 +290,14 @@ def parser():
     ap.add_argument("--gscpe_lr", type=float, default=3e-4)
     ap.add_argument("--gscpe_views", type=int, default=4, help="--gscpe: nearby views that vote the visibility mask")
     ap.add_argument("--gscpe_no_ablation", action="store_true", help="--gscpe: leave out the rows without the pyramid, the mask and the water model")
+    ap.add_argument("--landmark_diag", action="store_true",
+                    help="--gscpe: instead of the benchmark, the day one test of landmarks at the encoder's resolution (tools/landmark_diag.py); "
+                         "writes landmark_diag.json and landmark_diag.txt")
+    ap.add_argument("--landmark_splitgs_ply", default=None, help="--landmark_diag: landmark_gs.ply of SplitGS-Loc on this map")
+    ap.add_argument("--landmark_splitgs_eval", default=None, help="--landmark_diag: per query result json of unchanged SplitGS-Loc on this map")
+    ap.add_argument("--landmark_fast_json", default=None, help="--landmark_diag: gscpe.json of the fast path run on this map")
+    ap.add_argument("--landmark_agree", type=int, default=2)
+    ap.add_argument("--landmark_min_views", type=int, default=2)
     ap.add_argument("--transport_diag", action="store_true",
                     help="--gscpe: instead of the benchmark, the day one test of the transport pose solver (tools/transport_diag.py): the reference "
                          "pose of every query against perturbed poses under geometry, exposure, appearance, dry, frozen water, transport and "
@@ -1408,6 +1416,12 @@ def main():
                 levels=args.gscpe_levels, steps=args.gscpe_steps, lr=args.gscpe_lr, views=args.gscpe_views,
                 ablation=not args.gscpe_no_ablation, rows=args.gscpe_rows, depth_m=args.gscpe_depth_m, fast=not args.gscpe_no_fast, fast_topk=args.fast_topk,
                 fast_photo=args.fast_photo, fast_check=dict(min_corr=args.fast_min_corr), fast_cell=args.fast_cell, fast_dim=args.fast_dim, water=water_parts if water_ok else None)
+            if args.landmark_diag:
+                import landmark_diag
+                landmark_diag.run(dict(gctx, data_dir=args.data_dir, map_names=list(names), splitgs_ply=args.landmark_splitgs_ply,
+                                       splitgs_eval=args.landmark_splitgs_eval, fast_json=args.landmark_fast_json,
+                                       video=os.path.basename(os.path.normpath(args.data_dir)), agree=args.landmark_agree, min_views=args.landmark_min_views))
+                return
             if args.transport_diag:
                 import transport_diag
                 transport_diag.run(dict(gctx, water_parts=water_parts, level=args.transport_diag_level, points=args.transport_diag_points,
