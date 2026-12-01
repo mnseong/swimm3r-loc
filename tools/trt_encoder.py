@@ -5,6 +5,9 @@ import os
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import integrity
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -166,9 +169,24 @@ def build_engine(onnx_path, engine_path, fp16=True, workspace_gb=4.0, mode="fp16
     data = builder.build_serialized_network(network, config)
     if data is None:
         raise RuntimeError("TensorRT did not build the encoder engine")
-    with open(engine_path, "wb") as f:
-        f.write(bytes(data))
+    sha = integrity.write_checked(engine_path, bytes(data))
+    with open(engine_path + ".sha256", "w") as f:
+        f.write(sha + "\n")
+        f.flush()
+        os.fsync(f.fileno())
     return engine_path
+
+
+def recorded_sha(engine_path):
+    try:
+        with open(engine_path + ".sha256") as f:
+            return f.read().split()[0]
+    except (OSError, IndexError):
+        return None
+
+
+class EngineMismatch(RuntimeError):
+    pass
 
 
 class TRTEncoder:
@@ -178,7 +196,12 @@ class TRTEncoder:
         self.logger = trt.Logger(trt.Logger.WARNING)
         self.runtime = trt.Runtime(self.logger)
         with open(engine_path, "rb") as f:
-            self.engine = self.runtime.deserialize_cuda_engine(f.read())
+            blob = f.read()
+        want = recorded_sha(engine_path)
+        if want is None or hashlib.sha256(blob).hexdigest() != want:
+            raise EngineMismatch("the engine %s read from the card %s" % (engine_path, "has no recorded sha256" if want is None else "differs from the sha256 recorded when it was built"))
+        self.engine = self.runtime.deserialize_cuda_engine(blob)
+        del blob
         if self.engine is None:
             raise RuntimeError("the engine %s does not load with this TensorRT" % engine_path)
         self.ctx = self.engine.create_execution_context()
@@ -241,23 +264,43 @@ def attach(loc, net, lora_path, h, w, dev, cache_dir, frames, min_cos_mean=0.999
         key = cache_key(lora_path, h, w, mode)
         engine = os.path.join(cache_dir, "encoder_%dx%d_%s.engine" % (int(h), int(w), key))
         info = dict(engine=engine, built=False, seconds_build=0.0, mode=mode)
-        if not os.path.isfile(engine):
-            onnx_path = os.path.join(cache_dir, "encoder_%dx%d_%s.onnx" % (int(h), int(w), key))
-            a = time.time()
-            log("[trt] exporting the encoder (LoRA merged, %d x %d) to ONNX and building a %s TensorRT engine, once (minutes)" % (
-                int(h), int(w), {"fp16": "FP16", "mixed": "mixed precision (FP16 matrix products, FP32 elsewhere)", "tf32": "TF32", "fp32": "FP32 (TF32 off)"}[mode]))
-            export_onnx(net, h, w, onnx_path, dev)
+        enc = None
+        for attempt in range(2):
+            if os.path.isfile(engine):
+                want = recorded_sha(engine)
+                if want is None or integrity.hash_file(engine) != want:
+                    log("[trt] cached %s engine %s %s, built again" % (mode, os.path.basename(engine), "has no recorded sha256 (made before the check)" if want is None
+                                                                      else "read from the card differs from the sha256 recorded when it was built"))
+                    for f_ in (engine, engine + ".sha256"):
+                        if os.path.isfile(f_):
+                            os.remove(f_)
+            if not os.path.isfile(engine):
+                onnx_path = os.path.join(cache_dir, "encoder_%dx%d_%s.onnx" % (int(h), int(w), key))
+                a = time.time()
+                log("[trt] exporting the encoder (LoRA merged, %d x %d) to ONNX and building a %s TensorRT engine, once (minutes)" % (
+                    int(h), int(w), {"fp16": "FP16", "mixed": "mixed precision (FP16 matrix products, FP32 elsewhere)", "tf32": "TF32", "fp32": "FP32 (TF32 off)"}[mode]))
+                export_onnx(net, h, w, onnx_path, dev)
+                try:
+                    build_engine(onnx_path, engine, mode=mode)
+                except Exception as e:
+                    log("[trt] %s engine did not build: %s: %s" % (mode, type(e).__name__, str(e)[:200]))
+                    break
+                finally:
+                    for f in os.listdir(cache_dir):
+                        if f.startswith(os.path.basename(onnx_path)) or f == os.path.basename(onnx_path):
+                            os.remove(os.path.join(cache_dir, f))
+                info.update(built=True, seconds_build=time.time() - a)
             try:
-                build_engine(onnx_path, engine, mode=mode)
-            except Exception as e:
-                log("[trt] %s engine did not build: %s: %s" % (mode, type(e).__name__, str(e)[:200]))
-                continue
-            finally:
-                for f in os.listdir(cache_dir):
-                    if f.startswith(os.path.basename(onnx_path)) or f == os.path.basename(onnx_path):
-                        os.remove(os.path.join(cache_dir, f))
-            info.update(built=True, seconds_build=time.time() - a)
-        enc = TRTEncoder(engine, dev, (h, w))
+                enc = TRTEncoder(engine, dev, (h, w))
+                break
+            except EngineMismatch as e:
+                log("[trt] %s%s" % (e, ", built again" if attempt == 0 else ", not used"))
+                for f_ in (engine, engine + ".sha256"):
+                    if os.path.isfile(f_):
+                        os.remove(f_)
+        if enc is None:
+            continue
+        info["sha256"] = recorded_sha(engine)
         info.update(compare(enc, net, frames, shape))
         info["ok"] = bool(info["cos_mean"] >= min_cos_mean and info["cos_min"] >= min_cos)
         log("[trt] %s engine %s (%s): tokens against PyTorch cosine mean %.5f, lowest %.4f, relative difference %.4f | encoder %.1f ms against %.1f ms | %s" % (
