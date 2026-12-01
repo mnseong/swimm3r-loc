@@ -7,6 +7,7 @@ COMMIT=5f1a2a71e6937589d2401a0825a3bcf0d32098f7
 CONDA="${CONDA_EXE:-conda}"
 mkdir -p out_splitgs
 export INTEGRITY_WARM=1
+export MAPS_NO_XET=1
 echo "[splitgs] this SD card returns different bytes once a file leaves the page cache, so files are checked as the run reads them (page cache kept), every input is checked again by sha256 inside the run, and every pose is compared with the Ada run"
 echo "[splitgs] SplitGS-Loc on this device exactly as the RTX 6000 Ada run of the relocalization table (same landmarks, queries, settings and timing)"
 python tools/integrity.py tree --fix || { echo "[splitgs] the code of this clone differs from its commit, stopped"; exit 1; }
