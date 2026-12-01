@@ -5,7 +5,7 @@ The Orin SD card returned map files and TensorRT engines whose bytes differ from
 the page cache were still right. Every hash here is taken from the card itself (the page cache of the file is dropped
 first), so a file that passes is what the card really holds.
 
-  python tools/integrity.py tree [--fix]          files tracked by git (weights, data, code) against the commit
+  python tools/integrity.py tree [--fix]          the git object store (git fsck) and the files tracked by git against the commit
   python tools/integrity.py hf                    blobs of the public MASt3R checkpoint in the Hugging Face cache (and of
                                                   this folder's own cache) against their names, report only
   python tools/integrity.py maps STEM [STEM ...]  map tars of the HF map dataset (maps/STEM.tar, glob allowed):
@@ -111,6 +111,15 @@ def git(*args):
 
 
 def cmd_tree(fix):
+    pk = os.path.join(D, ".git", "objects", "pack")
+    if os.path.isdir(pk):
+        for f in os.listdir(pk):
+            drop_cache(os.path.join(pk, f))
+    fs = git("fsck", "--full", "--no-dangling")
+    if fs.returncode != 0:
+        print("[integrity] the git object store on the card is damaged (git fsck: %s): clone the branch anew next to this folder, see the instructions of the run" % (
+            (fs.stderr or fs.stdout).decode(errors="replace").strip().splitlines() or ["no output"])[-1][:200], flush=True)
+        return 1
     r = git("ls-tree", "-r", "-z", "HEAD")
     if r.returncode != 0:
         print("[integrity] git ls-tree failed: %s" % r.stderr.decode()[:300], flush=True)
