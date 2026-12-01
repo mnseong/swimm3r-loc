@@ -4,7 +4,9 @@
 The landmarks (Gaussian centres and their split SuperPoint descriptors), the 111 Barbados queries, their cameras and the
 per query results of the Ada run come from the HF tar maps/splitgs_orin.tar (made on sia from the evaluated maps
 v27head, s3rff and r3ws). The SplitGS-Loc code is the public repository at the commit used on sia, imported unchanged;
-only its map building package (scene) is replaced by an empty module, since the query step needs none of it. Each map
+only its map building package (scene) is replaced by an empty module, since the query step needs none of it, and of
+utils/image_utils.py only get_resolution_from_longest_edge is taken (its source unchanged), since the rest of that file
+pulls in scikit-learn, which the query step does not use. Each map
 and video runs in its own process and every query is timed like the Ada run (image to the GPU, SuperPoint, top 1
 matching, poselib PnP, synchronised), so the FPS is the pooled mean over the 111 queries.
 
@@ -59,22 +61,32 @@ def cpu_test_patch():
 
 
 def splitgs():
+    import ast
+    import importlib.machinery
     sys.path.insert(0, SG)
     if "scene" not in sys.modules:
         scene = types.ModuleType("scene")
+        scene.__spec__ = importlib.machinery.ModuleSpec("scene", None, is_package=True)
+        scene.__spec__.submodule_search_locations = [os.path.join(SG, "scene")]
         scene.__path__ = [os.path.join(SG, "scene")]
         scene.Scene = None
         gm = types.ModuleType("scene.gaussian_model")
+        gm.__spec__ = importlib.machinery.ModuleSpec("scene.gaussian_model", None)
         gm.GaussianModel = None
         sys.modules["scene"] = scene
         sys.modules["scene.gaussian_model"] = gm
-    try:
-        import sklearn.decomposition
-    except ImportError:
-        sk = types.ModuleType("sklearn")
-        sk.decomposition = types.ModuleType("sklearn.decomposition")
-        sys.modules["sklearn"] = sk
-        sys.modules["sklearn.decomposition"] = sk.decomposition
+    if "utils.image_utils" not in sys.modules:
+        path = os.path.join(SG, "utils", "image_utils.py")
+        with open(path) as f:
+            tree = ast.parse(f.read(), path)
+        fn = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "get_resolution_from_longest_edge"]
+        if len(fn) != 1:
+            raise RuntimeError("get_resolution_from_longest_edge not found once in %s" % path)
+        iu = types.ModuleType("utils.image_utils")
+        iu.__spec__ = importlib.machinery.ModuleSpec("utils.image_utils", None, origin=path)
+        iu.__file__ = path
+        exec(compile(ast.Module(body=fn, type_ignores=[]), path, "exec"), iu.__dict__)
+        sys.modules["utils.image_utils"] = iu
     import test as T
     return T
 
