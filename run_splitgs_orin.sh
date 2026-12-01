@@ -8,7 +8,7 @@ CONDA="${CONDA_EXE:-conda}"
 mkdir -p out_splitgs
 export INTEGRITY_WARM=1
 export MAPS_NO_XET=1
-echo "[splitgs] this SD card returns different bytes once a file leaves the page cache, so files are checked as the run reads them (page cache kept), every input is checked again by sha256 inside the run, and every pose is compared with the Ada run"
+echo "[splitgs] this SD card returns different bytes once a file leaves the page cache, so the code is checked as the run reads it (page cache kept), the data is checked by sha256 in memory, and every pose is compared with the Ada run"
 echo "[splitgs] SplitGS-Loc on this device exactly as the RTX 6000 Ada run of the relocalization table (same landmarks, queries, settings and timing)"
 python tools/integrity.py tree --fix || { echo "[splitgs] the code of this clone differs from its commit, stopped"; exit 1; }
 RT="$D/.cache/splitgs/rt"
@@ -35,12 +35,5 @@ if [ ! -d "$SG/.git" ]; then
 fi
 git -C "$SG" checkout -q "$COMMIT" || { echo "[splitgs] commit $COMMIT is not in $SG, stopped"; exit 1; }
 python tools/integrity.py tree --fix --repo "$SG" || { echo "[splitgs] the SplitGS-Loc clone differs from its commit, stopped"; exit 1; }
-python tools/integrity.py maps splitgs_orin || { echo "[splitgs] the SplitGS-Loc data could not be fetched and checked, stopped"; exit 1; }
-for N in $(python tools/splitgs_orin.py --list); do
-  python tools/integrity.py files "splitgs_orin/landmarks/$N.npz" splitgs_orin/manifest.json splitgs_orin/superpoint_v1.pth \
-    || { echo "[splitgs] $N: files still differ from the dataset after a new fetch, skipped"; continue; }
-  echo "[splitgs] $N start $(date +%T)"
-  python tools/splitgs_orin.py --run "$N" > "out_splitgs/$N.log" 2>&1
-  echo "[splitgs] $N exit $? $(date +%T) | $(grep -a -E 'done|stopped|Error' "out_splitgs/$N.log" | tail -n 1 | cut -c1-200)"
-done
-python tools/splitgs_orin.py --table
+echo "[splitgs] the data tar goes into memory only (this card rejects large writes with EBADMSG), every map and video runs in its own process"
+python tools/splitgs_orin.py --memory

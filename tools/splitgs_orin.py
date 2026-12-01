@@ -8,9 +8,11 @@ only its map building package (scene) is replaced by an empty module, since the 
 and video runs in its own process and every query is timed like the Ada run (image to the GPU, SuperPoint, top 1
 matching, poselib PnP, synchronised), so the FPS is the pooled mean over the 111 queries.
 
+  python tools/splitgs_orin.py --memory     fetch the tar into memory (sha256 checked), nothing large is written
+                                            to the disk, one spawned process per map and video, then the table
   python tools/splitgs_orin.py --list
-  python tools/splitgs_orin.py --run NAME
-  python tools/splitgs_orin.py --table
+  python tools/splitgs_orin.py --run NAME   one map and video from the extracted files (integrity.py maps splitgs_orin)
+  python tools/splitgs_orin.py --table      the table from out_splitgs/*.json
 """
 import argparse
 import hashlib
@@ -18,6 +20,7 @@ import io
 import json
 import os
 import sys
+import tarfile
 import time
 import types
 
@@ -29,36 +32,30 @@ SG = os.environ.get("SPLITGS_REPO", os.path.join(D, ".cache", "splitgs", "SplitG
 OUT = os.path.join(D, "out_splitgs")
 ORDER = ("video4", "video1", "video2", "video3")
 ROWS = ("Swimm3R", "Splatt3R + WS", "3R-GS + WS")
-
-
-def manifest():
-    with open(os.path.join(DATA, "manifest.json")) as f:
-        return json.load(f)
-
-
-class Verified:
-    def __init__(self):
-        with open(os.path.join(D, ".cache", "maps", "manifest.json")) as f:
-            self.rec = json.load(f)
-        self.n, self.mb = 0, 0.0
-
-    def read(self, path):
-        rel = os.path.normpath(os.path.relpath(os.path.abspath(path), D))
-        rec = self.rec.get(rel)
-        if rec is None:
-            raise RuntimeError("%s has no sha256 record, fetch it with run_splitgs_orin.sh" % rel)
-        with open(os.path.join(D, rel), "rb") as f:
-            b = f.read()
-        if hashlib.sha256(b).hexdigest() != rec["sha256"]:
-            raise RuntimeError("%s as read into this process differs from its sha256 record" % rel)
-        self.n += 1
-        self.mb += len(b) / 1e6
-        return b
+STEM = "splitgs_orin"
 
 
 def angle(Ra, Rb):
     c = 0.5 * (np.trace(Ra.T @ Rb) - 1.0)
     return float(np.degrees(np.arccos(np.clip(c, -1.0, 1.0))))
+
+
+def ordered(man):
+    out = []
+    for row in ROWS:
+        out += sorted([n for n in man["maps"] if man["maps"][n]["row"] == row], key=lambda n: ORDER.index(man["maps"][n]["video"]))
+    return out
+
+
+def cpu_test_patch():
+    import torch
+    torch.Tensor.cuda = lambda self, *a, **k: self
+    torch.nn.Module.cuda = lambda self, *a, **k: self
+    torch.Tensor.pin_memory = lambda self, *a, **k: self
+    to = torch.Tensor.to
+    torch.Tensor.to = lambda self, *a, **k: to(self, *[("cpu" if x == "cuda" else x) for x in a], **k)
+    torch.cuda.synchronize = lambda *a, **k: None
+    torch.cuda.get_device_name = lambda *a, **k: "cpu test"
 
 
 def splitgs():
@@ -82,39 +79,20 @@ def splitgs():
     return T
 
 
-def install_weights(V):
-    dst = os.path.join(SG, "encoders", "sp_encoder", "weights", "superpoint_v1.pth")
-    b = V.read(os.path.join(DATA, "superpoint_v1.pth"))
-    want = hashlib.sha256(b).hexdigest()
-    have = None
-    if os.path.isfile(dst):
-        with open(dst, "rb") as f:
-            have = hashlib.sha256(f.read()).hexdigest()
-    if have != want:
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        sys.path.insert(0, os.path.join(D, "tools"))
-        import integrity
-        integrity.write_checked(dst, b)
-    with open(dst, "rb") as f:
-        if hashlib.sha256(f.read()).hexdigest() != want:
-            raise RuntimeError("%s differs from the checked SuperPoint weights" % dst)
-    return want
-
-
-def run(name):
+def localize(name, m, lm_bytes, imgs, weights, cfg_text):
     import torch
     import torch.nn.functional as F
     import yaml
-    V = Verified()
-    man = json.loads(V.read(os.path.join(DATA, "manifest.json")))
-    m = man["maps"][name]
-    cfg_path = os.path.join(SG, "configs", "SplitGSLoc.yaml")
-    with open(cfg_path) as f:
-        cfg_text = f.read()
-    if cfg_text != man["config"]:
-        print("[splitgs] %s differs from the config of the Ada run, stopped" % cfg_path, flush=True)
-        return 1
-    install_weights(V)
+    if os.environ.get("SPLITGS_TEST_CPU") == "1":
+        cpu_test_patch()
+    load = torch.load
+
+    def load_weights(f, *a, **k):
+        if isinstance(f, str) and f.replace("\\", "/").endswith("sp_encoder/weights/superpoint_v1.pth"):
+            return load(io.BytesIO(weights), *a, **k)
+        return load(f, *a, **k)
+
+    torch.load = load_weights
     T = splitgs()
     from scene.kpdetector import simple_nms
     from utils.pose_utils import solve_pose_return_info
@@ -161,11 +139,11 @@ def run(name):
     config["feature_type"] = m["feature_type"]
     config["longest_edge"] = m["longest_edge"]
     T.config = config
-    z = np.load(io.BytesIO(V.read(os.path.join(DATA, "landmarks", name + ".npz"))))
+    z = np.load(io.BytesIO(lm_bytes))
     loc = Loc(Landmarks(z["xyz"], z["loc"]), config)
     rows = []
     for i, q in enumerate(m["queries"]):
-        arr = np.load(io.BytesIO(V.read(os.path.join(DATA, "images", q["image"] + ".npy"))))
+        arr = np.load(io.BytesIO(imgs[q["image"]]))
         img = (torch.from_numpy(arr).permute(2, 0, 1) / 255.0).clamp(0.0, 1.0).contiguous().pin_memory()
         a = time.time()
         r = loc.localize(img.to("cuda"), q["fovx"], q["fovy"])["sparse"]
@@ -188,84 +166,245 @@ def run(name):
             print("[splitgs] %s %d/%d: %d matches, inliers %d (Ada %d), error %.2f %% %.2f deg, from the Ada pose %.3f %% %.3f deg, %.0f ms (Ada %.0f)" % (
                 name, i + 1, len(m["queries"]), row["matches"], row["inliers"], q["ada"]["inliers"], te, re, dt, dr, 1e3 * sec,
                 1e3 * q["ada"]["sec"]), flush=True)
-    os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, name + ".json"), "w") as f:
-        json.dump(dict(name=name, row=m["row"], video=m["video"], device=torch.cuda.get_device_name(0), torch=torch.__version__,
-                       poselib=getattr(sys.modules.get("poselib"), "__version__", "unknown"), rows=rows), f, indent=1)
-    print("[splitgs] %s: all %d inputs (%.0f MB) matched their sha256 inside this process" % (name, V.n, V.mb), flush=True)
     print("[splitgs] %s done, %.4f s per query (Ada %.4f)" % (name, float(np.mean([r["sec"] for r in rows])),
                                                               float(np.mean([q["ada"]["sec"] for q in m["queries"]]))), flush=True)
+    return dict(name=name, row=m["row"], video=m["video"], device=torch.cuda.get_device_name(0), torch=torch.__version__,
+                poselib=getattr(sys.modules.get("poselib"), "__version__", "unknown"), rows=rows)
+
+
+def save(res):
+    try:
+        os.makedirs(OUT, exist_ok=True)
+        with open(os.path.join(OUT, res["name"] + ".json"), "w") as f:
+            json.dump(res, f, indent=1)
+    except OSError as e:
+        print("[splitgs] %s: the result file could not be written (%s), the table below still has it" % (res["name"], e), flush=True)
+
+
+def config_text(man):
+    cfg_path = os.path.join(SG, "configs", "SplitGSLoc.yaml")
+    with open(cfg_path) as f:
+        t = f.read()
+    if t != man["config"]:
+        raise RuntimeError("%s differs from the config of the Ada run" % cfg_path)
+    return t
+
+
+class Verified:
+    def __init__(self):
+        with open(os.path.join(D, ".cache", "maps", "manifest.json")) as f:
+            self.rec = json.load(f)
+        self.n, self.mb = 0, 0.0
+
+    def read(self, path):
+        rel = os.path.normpath(os.path.relpath(os.path.abspath(path), D))
+        rec = self.rec.get(rel)
+        if rec is None:
+            raise RuntimeError("%s has no sha256 record, fetch it with integrity.py maps %s" % (rel, STEM))
+        with open(os.path.join(D, rel), "rb") as f:
+            b = f.read()
+        if hashlib.sha256(b).hexdigest() != rec["sha256"]:
+            raise RuntimeError("%s as read into this process differs from its sha256 record" % rel)
+        self.n += 1
+        self.mb += len(b) / 1e6
+        return b
+
+
+def run(name):
+    V = Verified()
+    man = json.loads(V.read(os.path.join(DATA, "manifest.json")))
+    m = man["maps"][name]
+    cfg = config_text(man)
+    weights = V.read(os.path.join(DATA, "superpoint_v1.pth"))
+    lm = V.read(os.path.join(DATA, "landmarks", name + ".npz"))
+    imgs = {q["image"]: V.read(os.path.join(DATA, "images", q["image"] + ".npy")) for q in m["queries"]}
+    print("[splitgs] %s: all %d inputs (%.0f MB) matched their sha256 inside this process" % (name, V.n, V.mb), flush=True)
+    save(localize(name, m, lm, imgs, weights, cfg))
     return 0
+
+
+def fetch_into_memory(tries=3):
+    sys.path.insert(0, os.path.join(D, "tools"))
+    import integrity as I
+    info = I.remote_tars([STEM]).get(STEM)
+    if info is None or not info["sha256"]:
+        raise RuntimeError("maps/%s.tar or its sha256 is not listed in %s" % (STEM, I.REPO))
+    from huggingface_hub import hf_hub_url
+    url = hf_hub_url(I.REPO, info["path"], repo_type="dataset")
+    tok = I.maps_token()
+    for k in range(tries):
+        a = time.time()
+        try:
+            data = http_get(url, tok, info["size"])
+        except Exception as e:
+            print("[splitgs] download try %d of %d failed: %s: %s" % (k + 1, tries, type(e).__name__, str(e)[:200]), flush=True)
+            continue
+        sha = hashlib.sha256(data).hexdigest()
+        if sha == info["sha256"]:
+            print("[splitgs] %s.tar fetched into memory, %.0f MB in %.0f s, sha256 matches the dataset (nothing large written to the disk)" % (
+                STEM, len(data) / 1e6, time.time() - a), flush=True)
+            return data
+        print("[splitgs] download try %d of %d: sha256 %s differs from the dataset %s" % (k + 1, tries, sha[:12], info["sha256"][:12]), flush=True)
+    raise RuntimeError("%s.tar could not be fetched with the right sha256 in %d tries" % (STEM, tries))
+
+
+def http_get(url, token, size):
+    from urllib.parse import urljoin, urlparse
+    import urllib.error
+    import urllib.request
+
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    opener = urllib.request.build_opener(Stay)
+    for _ in range(8):
+        host = urlparse(url).hostname or ""
+        h = {"User-Agent": "swimm3r-loc"}
+        if token and (host == "huggingface.co" or host.endswith(".huggingface.co")):
+            h["Authorization"] = "Bearer %s" % token
+        try:
+            resp = opener.open(urllib.request.Request(url, headers=h), timeout=120)
+        except urllib.error.HTTPError as e:
+            if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
+                url = urljoin(url, e.headers["Location"])
+                continue
+            raise
+        buf = bytearray()
+        step, nxt = 256 << 20, 256 << 20
+        while True:
+            b = resp.read(8 << 20)
+            if not b:
+                break
+            buf += b
+            if len(buf) >= nxt:
+                print("[splitgs] fetched %.0f of %.0f MB" % (len(buf) / 1e6, size / 1e6), flush=True)
+                nxt += step
+        return bytes(buf)
+    raise RuntimeError("too many redirects")
+
+
+def _child(name, m, lm, imgs, weights, cfg, conn):
+    try:
+        conn.send(("ok", localize(name, m, lm, imgs, weights, cfg)))
+    except BaseException as e:
+        conn.send(("error", "%s: %s" % (type(e).__name__, str(e)[:500])))
+    finally:
+        conn.close()
+
+
+def memory_run(only=None):
+    import multiprocessing as mp
+    data = fetch_into_memory()
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tf:
+        files = {x.name: tf.extractfile(x).read() for x in tf.getmembers() if x.isfile()}
+    del data
+    man = json.loads(files["%s/manifest.json" % STEM])
+    cfg = config_text(man)
+    weights = files["%s/superpoint_v1.pth" % STEM]
+    ctx = mp.get_context("spawn")
+    results = {}
+    for name in ordered(man):
+        if only and name not in only:
+            continue
+        m = man["maps"][name]
+        lm = files["%s/landmarks/%s.npz" % (STEM, name)]
+        imgs = {q["image"]: files["%s/images/%s.npy" % (STEM, q["image"])] for q in m["queries"]}
+        print("[splitgs] %s start %s, own process, inputs from the checked tar in memory" % (name, time.strftime("%H:%M:%S")), flush=True)
+        rd, wr = ctx.Pipe(duplex=False)
+        p = ctx.Process(target=_child, args=(name, m, lm, imgs, weights, cfg, wr))
+        p.start()
+        wr.close()
+        try:
+            status, res = rd.recv()
+        except EOFError:
+            status, res = "error", "the process ended without a result"
+        p.join()
+        if status != "ok":
+            print("[splitgs] %s failed: %s" % (name, res), flush=True)
+            continue
+        results[name] = res
+        save(res)
+        print("[splitgs] %s exit %d %s" % (name, p.exitcode, time.strftime("%H:%M:%S")), flush=True)
+    return print_table(man, results)
 
 
 def recall(t, r, x):
     return 100.0 * float(np.mean((np.asarray(t) <= x) & (np.asarray(r) <= x)))
 
 
-def table():
-    man = manifest()
-    res = {}
-    for name, m in man["maps"].items():
-        p = os.path.join(OUT, name + ".json")
-        if not os.path.isfile(p):
-            continue
-        with open(p) as f:
-            res[name] = json.load(f)
+def print_table(man, res):
     dev = sorted({v["device"] for v in res.values()})
-    print("SplitGS-Loc on %s (Orin rows of this device) against the RTX 6000 Ada run, same landmarks, queries and settings, poselib %s here, %s on Ada" % (
+    print("SplitGS-Loc on %s against the RTX 6000 Ada run, same landmarks, queries and settings, poselib %s here, %s on Ada" % (
         ", ".join(dev) or "this device", sorted({v["poselib"] for v in res.values()}), man["poselib"]))
     print("%-16s %-7s | %3s | %7s %7s | %-17s %-17s | %6s %6s | %-11s" % ("map", "video", "n", "FPS", "Ada FPS", "recall 1/2/5", "Ada recall 1/2/5",
                                                                          "inl", "Ada", "same pose %"))
     summary = {}
     for row in ROWS:
-        names = [n for n in man["maps"] if man["maps"][n]["row"] == row]
-        names = sorted(names, key=lambda n: ORDER.index(man["maps"][n]["video"]))
-        pooled = dict(sec=[], asec=[], t=[], r=[], at=[], ar=[], inl=[], ainl=[], same=[])
+        names = [n for n in ordered(man) if man["maps"][n]["row"] == row]
+        P = dict(sec=[], asec=[], t=[], r=[], at=[], ar=[], inl=[], ainl=[], same=[])
         for n in names:
             m = man["maps"][n]
             if n not in res:
                 print("%-16s %-7s | missing" % (row, m["video"]))
                 continue
-            rs = res[n]["rows"]
-            qs = m["queries"]
-            sec = [r["sec"] for r in rs]
-            asec = [q["ada"]["sec"] for q in qs]
-            t, r_ = [r["t"] for r in rs], [r["r"] for r in rs]
-            at, ar = [q["ada"]["t"] for q in qs], [q["ada"]["r"] for q in qs]
-            inl, ainl = [r["inliers"] for r in rs], [q["ada"]["inliers"] for q in qs]
-            same = [(r["d_ada_t"] <= 0.1 and r["d_ada_r"] <= 0.1) for r in rs]
-            for k, v in (("sec", sec), ("asec", asec), ("t", t), ("r", r_), ("at", at), ("ar", ar), ("inl", inl), ("ainl", ainl), ("same", same)):
-                pooled[k] += v
-            print("%-16s %-7s | %3d | %7.2f %7.2f | %5.1f %5.1f %5.1f | %5.1f %5.1f %5.1f | %6.0f %6.0f | %5.1f" % (
-                row, m["video"], len(rs), 1.0 / np.mean(sec), 1.0 / np.mean(asec), recall(t, r_, 1), recall(t, r_, 2), recall(t, r_, 5),
-                recall(at, ar, 1), recall(at, ar, 2), recall(at, ar, 5), np.mean(inl), np.mean(ainl), 100.0 * np.mean(same)))
-        if pooled["sec"]:
-            P = pooled
-            print("%-16s %-7s | %3d | %7.2f %7.2f | %5.1f %5.1f %5.1f | %5.1f %5.1f %5.1f | %6.0f %6.0f | %5.1f" % (
-                row, "pooled", len(P["sec"]), 1.0 / np.mean(P["sec"]), 1.0 / np.mean(P["asec"]), recall(P["t"], P["r"], 1), recall(P["t"], P["r"], 2),
-                recall(P["t"], P["r"], 5), recall(P["at"], P["ar"], 1), recall(P["at"], P["ar"], 2), recall(P["at"], P["ar"], 5), np.mean(P["inl"]),
-                np.mean(P["ainl"]), 100.0 * np.mean(P["same"])))
+            rs, qs = res[n]["rows"], m["queries"]
+            cur = dict(sec=[r["sec"] for r in rs], asec=[q["ada"]["sec"] for q in qs], t=[r["t"] for r in rs], r=[r["r"] for r in rs],
+                       at=[q["ada"]["t"] for q in qs], ar=[q["ada"]["r"] for q in qs], inl=[r["inliers"] for r in rs],
+                       ainl=[q["ada"]["inliers"] for q in qs], same=[(r["d_ada_t"] <= 0.1 and r["d_ada_r"] <= 0.1) for r in rs])
+            for k, v in cur.items():
+                P[k] += v
+            line(row, m["video"], cur)
+        if P["sec"]:
+            line(row, "pooled", P)
             summary[row] = dict(n=len(P["sec"]), fps=1.0 / np.mean(P["sec"]), ada_fps=1.0 / np.mean(P["asec"]), same_pose=100.0 * np.mean(P["same"]))
-    with open(os.path.join(OUT, "table.json"), "w") as f:
-        json.dump(summary, f, indent=1)
+    try:
+        os.makedirs(OUT, exist_ok=True)
+        with open(os.path.join(OUT, "table.json"), "w") as f:
+            json.dump(summary, f, indent=1)
+    except OSError as e:
+        print("[splitgs] table.json could not be written (%s)" % e, flush=True)
     print("recall: translation within X % of the scene depth and rotation within X deg against the reference poses of the Ada run; same pose: within "
           "0.1 % and 0.1 deg of the Ada estimate")
-    print("In short: SplitGS-Loc FPS here / on the Ada, " + ", ".join("%s %.2f / %.2f" % (k, v["fps"], v["ada_fps"]) for k, v in summary.items()))
+    print("In short: SplitGS-Loc FPS here / on the Ada, " + ", ".join("%s %.2f / %.2f (same pose %.1f %%)" % (k, v["fps"], v["ada_fps"], v["same_pose"])
+                                                                     for k, v in summary.items()))
     return 0 if len(summary) == len(ROWS) and all(v["n"] == 111 for v in summary.values()) else 1
+
+
+def line(row, video, c):
+    print("%-16s %-7s | %3d | %7.2f %7.2f | %5.1f %5.1f %5.1f | %5.1f %5.1f %5.1f | %6.0f %6.0f | %5.1f" % (
+        row, video, len(c["sec"]), 1.0 / np.mean(c["sec"]), 1.0 / np.mean(c["asec"]), recall(c["t"], c["r"], 1), recall(c["t"], c["r"], 2),
+        recall(c["t"], c["r"], 5), recall(c["at"], c["ar"], 1), recall(c["at"], c["ar"], 2), recall(c["at"], c["ar"], 5), np.mean(c["inl"]),
+        np.mean(c["ainl"]), 100.0 * np.mean(c["same"])), flush=True)
+
+
+def table():
+    with open(os.path.join(DATA, "manifest.json")) as f:
+        man = json.load(f)
+    res = {}
+    for name in man["maps"]:
+        p = os.path.join(OUT, name + ".json")
+        if os.path.isfile(p):
+            with open(p) as f:
+                res[name] = json.load(f)
+    return print_table(man, res)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--memory", action="store_true")
     g.add_argument("--list", action="store_true")
     g.add_argument("--run")
     g.add_argument("--table", action="store_true")
+    ap.add_argument("--only", nargs="*", default=None)
     a = ap.parse_args()
+    if a.memory:
+        return memory_run(a.only)
     if a.list:
-        man = manifest()
-        for row in ROWS:
-            for n in sorted([n for n in man["maps"] if man["maps"][n]["row"] == row], key=lambda n: ORDER.index(man["maps"][n]["video"])):
-                print(n)
+        with open(os.path.join(DATA, "manifest.json")) as f:
+            man = json.load(f)
+        print("\n".join(ordered(man)))
         return 0
     if a.run:
         return run(a.run)
