@@ -238,6 +238,7 @@ def remote_tars(patterns):
 def download(path, no_xet):
     code = ("import sys\nfrom huggingface_hub import hf_hub_download\n"
             "print(hf_hub_download(sys.argv[1], sys.argv[2], repo_type='dataset', local_dir=sys.argv[3], force_download=True))\n")
+    dst = os.path.join(D, ".cache", "maps", path)
     env = dict(os.environ)
     env["HF_HOME"] = MAPS_HF_HOME
     tok = maps_token()
@@ -245,15 +246,32 @@ def download(path, no_xet):
         env["HF_TOKEN"] = tok
     if no_xet:
         env["HF_HUB_DISABLE_XET"] = "1"
-    r = subprocess.run([sys.executable, "-c", code, REPO, path, os.path.join(D, ".cache", "maps")], env=env, capture_output=True, text=True)
+    limit = float(os.environ.get("MAPS_DOWNLOAD_TIMEOUT", "1800"))
+    try:
+        r = subprocess.run([sys.executable, "-c", code, REPO, path, os.path.join(D, ".cache", "maps")], env=env, capture_output=True, text=True, timeout=limit)
+    except subprocess.TimeoutExpired:
+        if os.path.isfile(dst):
+            print("[integrity] the download of %s did not end within %.0f s, the file it wrote is checked instead" % (path, limit), flush=True)
+            return dst
+        raise RuntimeError("download of %s did not end within %.0f s and wrote no file" % (path, limit))
     if r.returncode != 0:
         raise RuntimeError("download of %s failed: %s" % (path, (r.stderr or r.stdout).strip().splitlines()[-1][:300] if (r.stderr or r.stdout).strip() else "no output"))
     return r.stdout.strip().splitlines()[-1]
 
 
 def fetch_tar(stem, info, tries=3):
+    have = os.path.join(D, ".cache", "maps", info["path"])
+    if info["sha256"] and os.path.isfile(have) and os.path.getsize(have) == info["size"]:
+        with open(have, "rb") as f:
+            data = f.read()
+        sha = hashlib.sha256(data).hexdigest()
+        if sha == info["sha256"]:
+            os.remove(have)
+            print("[integrity] %s: the tar already here matches the dataset, used without a new download" % stem, flush=True)
+            return data, sha
+        del data
     for k in range(tries):
-        no_xet = k > 0
+        no_xet = k > 0 or os.environ.get("MAPS_NO_XET", "0") == "1"
         if no_xet:
             xc = os.path.realpath(os.path.join(MAPS_HF_HOME, "xet"))
             if os.path.isdir(xc) and xc.startswith(os.path.realpath(D) + os.sep):
